@@ -1,0 +1,12 @@
+Finanzamt Musterstadt
+Steuernummer [STEUERNUMMER_1]
+Frau
+[NAME_1]
+[ADRESSE_1]
+[ADRESSE_2]
+Bescheid für 2025 über Einkommensteuer
+Festgesetzt werden: Einkommensteuer 7.402,00 EUR
+Bereits gezahlt: 8.636,56 EUR
+Erstattung: 1.234,56 EUR
+Der Betrag wird auf das Konto [IBAN_1] überwiesen.
+Identifikationsnummer: [STEUER_ID_1]

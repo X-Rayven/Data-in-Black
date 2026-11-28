@@ -1,0 +1,49 @@
+#!/bin/zsh
+# Baut data-black.app im Projektordner – Start per Doppelklick ohne Terminal-Fenster.
+# Die App startet das Programm aus diesem Ordner; wird der Ordner verschoben, einfach neu bauen.
+set -e
+cd "$(dirname "$0")"
+APP="data-black.app"
+
+if [[ ! -x .venv/bin/python ]]; then
+  echo "Bitte zuerst ./setup.sh ausführen."
+  exit 1
+fi
+
+VERSION=$(.venv/bin/python -c "import data_black; print(data_black.__version__)")
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+
+cat > "$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>data-black</string>
+  <key>CFBundleDisplayName</key><string>data-black</string>
+  <key>CFBundleIdentifier</key><string>local.data-black</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>data-black</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+
+cat > "$APP/Contents/MacOS/data-black" <<'EOF'
+#!/bin/zsh
+# Projektordner = Ordner, in dem die App liegt.
+DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+cd "$DIR"
+mkdir -p "$HOME/.data_black"
+exec "$DIR/.venv/bin/python" -m data_black.cli gui "$DIR" 2>>"$HOME/.data_black/app.log"
+EOF
+chmod +x "$APP/Contents/MacOS/data-black"
+
+.venv/bin/python -m data_black.icon "$APP/Contents/Resources/AppIcon.icns"
+touch "$APP"  # Finder zeigt das neue Symbol sofort
+
+echo "Fertig: $PWD/$APP – per Doppelklick starten oder ins Dock ziehen."

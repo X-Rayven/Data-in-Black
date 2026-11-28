@@ -1,0 +1,911 @@
+import shutil
+import time
+from pathlib import Path
+
+import pymupdf
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from data_black.cli import main
+from data_black.db import Term, TermDB, guess_kind
+from data_black.matcher import Matcher, with_placeholders
+from data_black.patterns import PATTERNS, steuer_id_ok
+from data_black.redact import process
+
+IBAN = "DE89 3704 0044 0532 0130 00"  # offizielle Beispiel-IBAN
+needs_tesseract = pytest.mark.skipif(shutil.which("tesseract") is None, reason="Tesseract fehlt")
+
+
+def make_steuer_id(prefix: str) -> str:
+    return next(prefix + str(d) for d in range(10) if steuer_id_ok(prefix + str(d)))
+
+
+STEUER_ID = make_steuer_id("8609574271")
+
+
+def terms(*specs):
+    return [Term(i, v, guess_kind(v), cat) for i, (v, cat) in enumerate(specs, 1)]
+
+
+def all_text(path: Path) -> str:
+    with pymupdf.open(path) as doc:
+        return "\n".join(page.get_text() for page in doc)
+
+
+@pytest.fixture
+def sample_pdf(tmp_path) -> Path:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "Einkommensteuerbescheid 2025",
+        "Herrn Max Mustermann, Musterstraße 12, 12345 Musterstadt",
+        f"Steuer-ID: {STEUER_ID[:2]} {STEUER_ID[2:5]} {STEUER_ID[5:8]} {STEUER_ID[8:]}",
+        "Steuernummer: 123/456/78901",
+        f"Erstattung auf IBAN {IBAN}",
+        "Kundennummer: 4711-0815-42",
+        "Bruttoarbeitslohn 45.000,00 EUR, Erstattung 1.234,56 EUR am 01.02.2026",
+        "Rückfragen: max.mustermann@example.com oder 030 1234567",
+    ]
+    for i, line in enumerate(lines):
+        page.insert_text((50, 72 + 20 * i), line, fontsize=11)
+    page.insert_text((50, 300), "Ehepartnerin: Erika", fontsize=11)
+    page.insert_text((50, 316), "Mustermann", fontsize=11)
+    doc.set_metadata({"author": "Max Mustermann"})
+    path = tmp_path / "bescheid.pdf"
+    doc.save(path)
+    return path
+
+
+def test_guess_kind():
+    assert guess_kind("DE89 3704 0044") == "number"
+    assert guess_kind("4711-0815-42") == "number"
+    assert guess_kind("Max Mustermann") == "text"
+    assert guess_kind("Musterstraße 12") == "text"
+
+
+def test_number_terms_ignore_separators():
+    m = Matcher(terms(("47110815", "KUNDE")))
+    text = "Nr. 4711 0815 und 4711-0815 und 47110815, nicht 547110815"
+    assert [x.text(text) for x in m.find(text)] == ["4711 0815", "4711-0815", "47110815"]
+
+
+def test_number_terms_tolerate_ocr_lookalikes():
+    m = Matcher(terms(("4711 0815", "KUNDE")))
+    assert len(m.find("Kunde 47l1 O8I5")) == 1
+
+
+def test_text_terms_word_boundaries_and_line_breaks():
+    m = Matcher(terms(("Max Mustermann", "NAME"), ("Max", "NAME")))
+    text = "Maximal, MAX\nMUSTERMANN, Max."
+    assert [x.text(text) for x in m.find(text)] == ["MAX\nMUSTERMANN", "Max"]
+
+
+def test_patterns_keep_amounts_and_dates():
+    m = Matcher([], PATTERNS)
+    text = "Betrag 45.000,00 EUR, 1.234,56 EUR, am 01.02.2026, Az. 2025-12, PLZ 12345"
+    assert m.find(text) == []
+
+
+def test_patterns_find_identifiers():
+    m = Matcher([], PATTERNS)
+    text = f"IBAN {IBAN} BIC COBADEFFXXX, ID {STEUER_ID}, St.-Nr. 12/345/67890, a.b@c.de, +49 30 1234567"
+    cats = [x.category for x in m.find(text)]
+    assert cats == ["IBAN", "STEUER_ID", "STEUERNUMMER", "EMAIL", "TELEFON"]
+
+
+def test_invalid_checksums_are_ignored():
+    m = Matcher([], PATTERNS)
+    wrong_id = STEUER_ID[:-1] + str((int(STEUER_ID[-1]) + 1) % 10)
+    assert m.find(f"DE89 3704 0044 0532 0130 01 und {wrong_id}") == []
+
+
+def test_placeholders_are_consistent():
+    m = Matcher(terms(("Max Mustermann", "NAME"), ("Erika Mustermann", "NAME")))
+    text = "Max Mustermann und Erika Mustermann; MAX MUSTERMANN"
+    assert with_placeholders(text, m.find(text)) == "[NAME_1] und [NAME_2]; [NAME_1]"
+
+
+def test_pdf_redaction_removes_text_but_keeps_amounts(sample_pdf, tmp_path):
+    m = Matcher(terms(("Max Mustermann", "NAME"), ("Erika Mustermann", "NAME"),
+                      ("Musterstraße 12", "ADRESSE"), ("4711081542", "KUNDE")), PATTERNS)
+    out = tmp_path / "out.pdf"
+    txt = tmp_path / "out.txt"
+    report = process(sample_pdf, m, out, txt)
+
+    assert report.residual == []
+    text = all_text(out)
+    for secret in ("Mustermann", "Musterstraße", STEUER_ID[8:], "123/456/78901", "0532", "4711", "example.com"):
+        assert secret not in text, secret
+    for kept in ("Einkommensteuerbescheid 2025", "45.000,00", "1.234,56", "01.02.2026", "Ehepartnerin"):
+        assert kept in text, kept
+    assert "Mustermann" not in str(pymupdf.open(out).metadata)
+
+    export = txt.read_text()
+    assert "Herrn [NAME_1], [ADRESSE_1]" in export
+    assert "[IBAN_1]" in export and "[KUNDE_1]" in export and "45.000,00" in export
+
+
+def test_redaction_rect_does_not_eat_neighbours(tmp_path):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "A-4711-B 9999", fontsize=11)
+    src = tmp_path / "n.pdf"
+    doc.save(src)
+    process(src, Matcher(terms(("4711", "X"))), tmp_path / "o.pdf", None)
+    text = all_text(tmp_path / "o.pdf")
+    assert "4711" not in text
+    assert text.split() == ["A-", "-B", "9999"]  # Lücke statt Ziffern, Nachbarn bleiben
+
+
+def test_filled_form_fields_are_redacted(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    w = pymupdf.Widget()
+    w.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    w.field_name = "name"
+    w.rect = pymupdf.Rect(50, 50, 300, 70)
+    w.field_value = "Max Mustermann"
+    page.add_widget(w)
+    src = tmp_path / "formular.pdf"
+    doc.save(src)
+
+    out = tmp_path / "o.pdf"
+    process(src, Matcher(terms(("Mustermann", "NAME"))), out, None)
+    with pymupdf.open(out) as res:
+        assert "Mustermann" not in res[0].get_text()
+        assert not list(res[0].widgets())
+
+
+def test_rotated_page(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 72), "Name: Max Mustermann, Betrag 100,00", fontsize=11)
+    page.set_rotation(90)
+    src = tmp_path / "rot.pdf"
+    doc.save(src)
+    out = tmp_path / "o.pdf"
+    process(src, Matcher(terms(("Max Mustermann", "NAME"))), out, None)
+    text = all_text(out)
+    assert "Mustermann" not in text and "Betrag 100,00" in text
+
+
+def _render(lines, path, size=(1400, 500)):
+    img = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 40)
+    except OSError:
+        font = ImageFont.load_default(size=40)
+    for i, line in enumerate(lines):
+        draw.text((60, 60 + 80 * i), line, fill="black", font=font)
+    img.save(path)
+    return path
+
+
+@needs_tesseract
+def test_image_redaction(tmp_path):
+    src = _render(["Max Mustermann", f"IBAN {IBAN}", "Betrag 1.234,56 EUR"], tmp_path / "foto.png")
+    out = tmp_path / "o.png"
+    report = process(src, Matcher(terms(("Max Mustermann", "NAME")), PATTERNS), out, tmp_path / "o.txt")
+    assert {f.category for f in report.findings} == {"NAME", "IBAN"}
+    assert report.residual == []
+    assert "1.234,56" in (tmp_path / "o.txt").read_text()
+
+
+@needs_tesseract
+def test_scanned_pdf_uses_ocr(tmp_path):
+    png = _render(["Herr Max Mustermann", "Betrag 1.234,56 EUR"], tmp_path / "scan.png")
+    doc = pymupdf.open()
+    page = doc.new_page(width=1400 * 0.36, height=500 * 0.36)
+    page.insert_image(page.rect, filename=str(png))
+    src = tmp_path / "scan.pdf"
+    doc.save(src)
+
+    out = tmp_path / "o.pdf"
+    report = process(src, Matcher(terms(("Max Mustermann", "NAME"))), out, None)
+    assert report.ocr_pages == [1]
+    assert [f.category for f in report.findings] == ["NAME"]
+    assert report.residual == []
+
+
+def test_cli_roundtrip(sample_pdf, tmp_path, capsys):
+    db = str(tmp_path / "t.db")
+    assert main(["--db", db, "add", "Max Mustermann", "-k", "name"]) == 0
+    assert main(["--db", db, "add", "Max Mustermann", "-k", "name"]) == 0
+    assert "schon vorhanden" in capsys.readouterr().out
+    assert (tmp_path / "t.db").stat().st_mode & 0o077 == 0
+
+    assert main(["--db", db, "redact", str(sample_pdf), "-o", str(tmp_path / "res"), "--text"]) == 0
+    out = tmp_path / "res" / "bescheid_geschwaerzt.pdf"
+    assert "Max Mustermann" not in all_text(out)
+    assert "[NAME_1]" in (tmp_path / "res" / "bescheid_geschwaerzt.txt").read_text()
+
+
+# --------------------------------------------------------------------------- Positionen
+
+def test_remaining_text_keeps_its_position(sample_pdf, tmp_path):
+    """Regression: PyMuPDF 2.x schob den Rest der Zeile unter den Balken."""
+    out = tmp_path / "o.pdf"
+    report = process(sample_pdf, Matcher(terms(("Musterstraße 12", "ADRESSE"))), out, None)
+    assert report.shifted == []
+    with pymupdf.open(sample_pdf) as a, pymupdf.open(out) as b:
+        assert b[0].search_for("12345 Musterstadt")[0].x0 == pytest.approx(
+            a[0].search_for("12345 Musterstadt")[0].x0, abs=0.5)
+
+
+def test_shift_detection(sample_pdf, tmp_path):
+    from data_black.redact import Report, _verify_pdf
+
+    report = Report(sample_pdf)
+    _verify_pdf(sample_pdf, Matcher([]), report, 300, {0: [("E", 50.0, 60.2)]}, {0: []})
+    assert report.shifted == []
+    _verify_pdf(sample_pdf, Matcher([]), report, 300, {0: [("E", 80.0, 60.2)]}, {0: []})
+    assert report.shifted == [1]
+
+
+# --------------------------------------------------------------------------- Inbox
+
+def test_inbox_workflow(sample_pdf, tmp_path):
+    from data_black.inbox import run_inbox
+
+    base = tmp_path / "ablage"
+    (base / "inbox" / "2025").mkdir(parents=True)
+    shutil.copy(sample_pdf, base / "inbox" / "2025" / "bescheid.pdf")
+    (base / "inbox" / "notiz.docx").write_text("x")
+
+    m = Matcher(terms(("Max Mustermann", "NAME")), PATTERNS)
+    result = run_inbox(base, m)
+
+    assert [str(r.path) for r in result.done] == ["2025/bescheid.pdf"]
+    assert [str(p) for p in result.skipped] == ["notiz.docx"]
+    assert (base / "originals" / "2025" / "bescheid.pdf").read_bytes() == sample_pdf.read_bytes()
+    assert "Max Mustermann" not in all_text(base / "output" / "2025" / "bescheid.pdf")
+    assert "[NAME_1]" in (base / "output" / "2025" / "bescheid.txt").read_text()
+    assert not (base / "inbox" / "2025").exists()
+    assert (base / "inbox" / "notiz.docx").exists()
+
+    # Gleicher Dateiname nochmal: nichts wird überschrieben.
+    shutil.copy(sample_pdf, base / "inbox" / "bescheid.pdf")
+    (base / "output" / "bescheid.pdf").write_text("alt")
+    run_inbox(base, m)
+    assert (base / "output" / "bescheid.pdf").read_text() == "alt"
+    assert (base / "output" / "bescheid (2).pdf").exists()
+    assert (base / "originals" / "bescheid.pdf").exists()
+
+
+def test_inbox_keeps_original_when_verification_fails(sample_pdf, tmp_path, monkeypatch):
+    from data_black import inbox
+
+    base = tmp_path / "ablage"
+    (base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, base / "inbox" / "bescheid.pdf")
+
+    def broken(path, matcher, out, text_out, **kw):
+        out.write_text("halbfertig")
+        r = inbox.Report(path, out, text_out)
+        r.shifted = [1]
+        return r
+
+    monkeypatch.setattr(inbox, "process", broken)
+    result = inbox.run_inbox(base, Matcher([], PATTERNS))
+    assert "verrutscht" in result.failed[0][1]
+    assert (base / "inbox" / "bescheid.pdf").exists()
+    assert list((base / "output").iterdir()) == []
+    assert list((base / "originals").iterdir()) == []
+
+
+def test_inbox_cli_on_empty_folder(tmp_path, capsys):
+    assert main(["--db", str(tmp_path / "t.db"), "inbox", str(tmp_path)]) == 0
+    assert "ist leer" in capsys.readouterr().out
+    assert {p.name for p in tmp_path.iterdir()} >= {"inbox", "output", "originals"}
+
+
+# --------------------------------------------------------------------------- GUI
+
+def test_split_entries():
+    from data_black.gui import split_entries
+
+    assert split_entries(" Max Mustermann; Erika ;;\nMusterstraße 12;Max Mustermann ") == [
+        "Max Mustermann", "Erika", "Musterstraße 12"]
+    assert split_entries(" ; \n ") == []
+
+
+def test_split_name_parts():
+    from data_black.gui import split_name_parts
+
+    assert split_name_parts("Friedemann Lehmann") == (["Friedemann", "Lehmann"], [])
+    assert split_name_parts("Dr. Max von Lehmann") == (["Lehmann"], ["Dr", "Max", "von"])
+    assert split_name_parts("Lehmann") == ([], [])
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    from data_black import gui
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Kein Display")
+    root.withdraw()
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda *a, **k: None)
+    monkeypatch.setattr(gui.messagebox, "showinfo", lambda *a, **k: None)
+    application = gui.App(root, tmp_path / "g.db", tmp_path / "ablage")
+    yield application
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def rows(tree):
+    return [tuple(tree.item(i, "values")) for i in tree.get_children()]
+
+
+def test_gui_add_with_name_split_and_delete(app):
+    t = app.terms
+    t.input.insert("1.0", "Friedemann Lehmann; 4711-0815-42; Max Mustermann")
+    t.category.set("name")
+    t.add()
+    assert sorted(v for _, _, v in rows(t.tree)) == [
+        "4711-0815-42", "Friedemann", "Friedemann Lehmann", "Lehmann", "Max Mustermann", "Mustermann"]
+    assert "zu kurz für einzeln: Max" in app.status.cget("text")
+    assert t.input.get("1.0", "end").strip() == ""
+
+    # Ohne Häkchen und bei anderen Kategorien wird nicht aufgeteilt.
+    t.split_names.set(False)
+    t.input.insert("1.0", "Erika Musterfrau")
+    t.add()
+    t.split_names.set(True)
+    t.category.set("ADRESSE")
+    t.input.insert("1.0", "Musterstraße 12")
+    t.add()
+    values = [v for _, _, v in rows(t.tree)]
+    assert "Erika Musterfrau" in values and "Musterfrau" not in values
+    assert "Musterstraße 12" in values and "Musterstraße" not in values
+
+    t.filter.set("4711")
+    t.tree.selection_set(t.tree.get_children())
+    t.delete_selected()
+    t.filter.set("")
+    assert "4711-0815-42" not in [v for _, _, v in rows(t.tree)]
+
+
+def test_gui_invalid_regex_stays_in_input(app):
+    t = app.terms
+    t.input.insert("1.0", "Az\\. \\d+; [kaputt")
+    t.kind.set("Regex")
+    t.add()
+    assert "fehlerhaft" in app.status.cget("text")
+    assert t.input.get("1.0", "end").strip() == "[kaputt"
+
+
+def test_gui_edit_term(app):
+    t = app.terms
+    term = app.db.add("Bemman", category="NAME")
+    app.data_changed()
+    assert t.save_edit(term.id, "Lehmann", "Text", "name")
+    assert rows(t.tree) == [("NAME", "Text", "Lehmann")]
+    other = app.db.add("Meier", category="NAME")
+    assert not t.save_edit(other.id, "Lehmann", "Text", "NAME")  # schon vorhanden
+
+
+def test_gui_keyboard_and_quit(app, monkeypatch):
+    from data_black import gui
+
+    t = app.terms
+    # Tastendrücke erreichen ein verstecktes Fenster nicht – Handler direkt prüfen.
+    for seq in ("<Return>", "<KP_Enter>", "<Escape>"):
+        assert t.category.entry.bind(seq), seq
+    assert t.input.bind("<Tab>") and t.input.bind("<Shift-Tab>")
+
+    t.input.insert("1.0", "Max Mustermann; Erika Mustermann")
+    t.category.set("PRIVAT")
+    assert t._submit_from_options() == "break"
+    assert len(t.tree.get_children()) == 2
+
+    t.input.insert("1.0", "ungespeichert")
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: False)
+    app.quit()
+    assert app.root.winfo_exists()
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: True)
+    app.quit()
+    with pytest.raises(Exception):
+        app.root.winfo_exists()
+
+
+def test_gui_choice_menus_instead_of_combobox(app):
+    """Regression: ttk.Combobox blockierte unter macOS nach der Auswahl das ganze Fenster."""
+    from tkinter import ttk
+
+    def all_widgets(w):
+        yield w
+        for child in w.winfo_children():
+            yield from all_widgets(child)
+
+    assert not [w for w in all_widgets(app.root) if isinstance(w, ttk.Combobox)]
+
+    t = app.terms
+    labels = [t.category.menu.entrycget(i, "label") for i in range(t.category.menu.index("end") + 1)]
+    assert labels[:2] == ["NAME", "ADRESSE"]
+    t.category.menu.invoke(1)
+    assert t.category.get() == "ADRESSE"
+    t.kind.menu.invoke(1)
+    assert t.kind.get() == "Text"
+    t.input.insert("1.0", "Musterweg 7")
+    t.add()
+    assert ("ADRESSE", "Text", "Musterweg 7") in rows(t.tree)
+
+    # Eigene Kategorie eintippen und danach in der Liste wiederfinden
+    t.category.set("Arbeitgeber Alt")
+    t.input.insert("1.0", "Muster AG")
+    t.add()
+    labels = [t.category.menu.entrycget(i, "label") for i in range(t.category.menu.index("end") + 1)]
+    assert "ARBEITGEBER_ALT" in labels
+
+
+def test_gui_exceptions_tab(app):
+    app.db.add("Meier", category="NAME")
+    app.exceptions.input.insert(0, "Maier; Lehmann GmbH")
+    app.exceptions.add()
+    assert sorted(v for (v,) in rows(app.exceptions.tree)) == ["Lehmann GmbH", "Maier"]
+    # Ausnahme wirkt sofort im Testfeld
+    _set_test_text(app, "Meier und Maier", ocr=True)
+    assert [r[1] for r in rows(app.test.hits)] == ["Meier"]
+    app.exceptions.tree.selection_set(app.exceptions.tree.get_children())
+    app.exceptions.delete_selected()
+    _set_test_text(app, "Meier und Maier", ocr=True)
+    assert [r[1] for r in rows(app.test.hits)] == ["Meier", "Maier"]
+
+
+def _set_test_text(app, text, ocr=False):
+    app.test.input.delete("1.0", "end")
+    app.test.input.insert("1.0", text)
+    app.test.ocr.set(ocr)
+    app.test.update_preview()
+
+
+def test_gui_test_tab(app):
+    app.db.add("Lehmann", category="NAME")
+    app.data_changed()
+    _set_test_text(app, f"Herr Lehrnann, IBAN {IBAN}, Betrag 1.234,56")
+    assert [r[0] for r in rows(app.test.hits)] == ["IBAN"]
+    _set_test_text(app, f"Herr Lehrnann, IBAN {IBAN}, Betrag 1.234,56", ocr=True)
+    found = rows(app.test.hits)
+    assert [r[:2] for r in found] == [("NAME", "Lehrnann"), ("IBAN", IBAN)]
+    assert "Begriff „Lehmann“" in found[0][2]
+    assert app.test.output.get("1.0", "end").strip() == "Herr [NAME_1], IBAN [IBAN_1], Betrag 1.234,56"
+    assert app.test.input.tag_ranges("hit")
+
+
+def test_gui_redact_tab(app, sample_pdf):
+    app.db.add("Max Mustermann", category="NAME")
+    app.data_changed()
+    tab = app.redact
+    tab.refresh_waiting()
+    assert str(tab.start.cget("state")) == "disabled"
+    (app.base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, app.base / "inbox" / "bescheid.pdf")
+    (app.base / "inbox" / "notiz.docx").write_text("x")
+    tab.refresh_waiting()
+    assert "2 Datei(en)" in tab.waiting.cget("text")
+
+    # Dateien hinzufügen kopiert – das Original bleibt erhalten
+    extra = app.base / "extern.pdf"
+    shutil.copy(sample_pdf, extra)
+    tab.copy_to_inbox([extra, extra])
+    assert extra.exists()
+    assert sorted(p.name for p in (app.base / "inbox").iterdir()) == [
+        "bescheid.pdf", "extern (2).pdf", "extern.pdf", "notiz.docx"]
+    for name in ("extern.pdf", "extern (2).pdf"):
+        (app.base / "inbox" / name).unlink()
+
+    tab.run()
+    deadline = time.time() + 60
+    while tab.running and time.time() < deadline:
+        app.root.update()
+        time.sleep(0.05)
+    assert not tab.running
+    result = {r[1]: r for r in rows(tab.results)}
+    assert result["bescheid.pdf"][0] == "✓" and "NAME" in result["bescheid.pdf"][2]
+    assert result["notiz.docx"][0] == "–"
+    assert (app.base / "output" / "bescheid.pdf").exists()
+    assert (app.base / "originals" / "bescheid.pdf").exists()
+    assert "1 fertig" in tab.summary.cget("text")
+
+
+def test_gui_restore_tab(app):
+    app.db.placeholder("NAME", "begriff:1", "Friedemann Lehmann")
+    app.db.placeholder("IBAN", "de89", IBAN)
+    app.restore.input.insert("1.0", "Für [NAME_1] geht die Erstattung auf [IBAN_1]. [NAME_7]?")
+    app.restore.update_output()
+    assert app.restore.output.get("1.0", "end").strip() == (
+        f"Für Friedemann Lehmann geht die Erstattung auf {IBAN}. [NAME_7]?")
+    assert "2 Platzhalter ersetzt" in app.restore.info.cget("text")
+    assert "[NAME_7]" in app.restore.info.cget("text")
+    app.restore.copy()
+    assert app.root.clipboard_get().startswith("Für Friedemann Lehmann")
+
+
+# --------------------------------------------------------------------------- Unscharfe Suche
+
+def found(term_values, text, ocr=False, patterns=()):
+    m = Matcher(terms(*[(v, "X") for v in term_values]), patterns)
+    return [x.text(text) for x in m.find(text, ocr)]
+
+
+@pytest.mark.parametrize("text", ["Müller", "Mueller", "Muller", "MÜLLER", "MUELLER"])
+def test_umlaut_variants(text):
+    assert found(["Müller"], text) == [text]
+    assert found(["Mueller"], text) == [text]
+
+
+def test_sharp_s_variants():
+    assert found(["Musterstraße 12"], "Musterstrasse 12, MUSTERSTRASSE 12") == [
+        "Musterstrasse 12", "MUSTERSTRASSE 12"]
+
+
+@pytest.mark.parametrize("text", ["Lehrnann", "Lchmann", "Lehmamn", "Lehman", "LEHMANN", "Lehmanns"])
+def test_ocr_errors_in_names(text):
+    assert found(["Lehmann"], text, ocr=True) == [text]
+
+
+def test_ocr_tolerance_only_for_scans():
+    assert found(["Lehmann"], "Lehrnann") == []
+
+
+def test_ocr_full_name_with_errors_in_both_words():
+    text = "Herrn Friedernann Lehrnann, wohnhaft"
+    assert found(["Friedemann Lehmann"], text, ocr=True) == ["Friedernann Lehrnann"]
+
+
+@pytest.mark.parametrize("term,text", [
+    ("Lehmann", "Hermann"),    # zwei Unterschiede
+    ("Kurt", "Kurs"),          # kurze Wörter bleiben exakt
+    ("Anna", "Bank"),
+    ("Martha", "Martina"),
+])
+def test_ocr_tolerance_does_not_overreach(term, text):
+    assert found([term], text, ocr=True) == []
+
+
+def test_ocr_number_with_wrong_digit():
+    assert found(["4711081542"], "Kd-Nr. 4711O81S42") == ["4711O81S42"]  # O/S-Verwechslung immer
+    assert found(["4711081542"], "Kd-Nr. 4711081342") == []
+    assert found(["4711081542"], "Kd-Nr. 4711081342", ocr=True) == ["4711081342"]
+
+
+def test_ocr_amounts_and_dates_stay():
+    text = ("Bruttoarbeitslohn 45.000,00 EUR Lohnsteuer 5.123,00 EUR Solidaritätszuschlag 0,00 "
+            "Kirchensteuer 412,07 vom 01.02.2026 bis 31.12.2026 Steuerklasse 1 Kinderfreibetrag 0,5")
+    assert found(["Friedemann Lehmann", "Lehmann", "4711081542"], text, ocr=True, patterns=PATTERNS) == []
+
+
+def test_ocr_iban_and_steuer_id_without_valid_checksum():
+    bad_iban = "DE89 3704 0044 0532 0130 01"
+    bad_id = STEUER_ID[:-1] + str((int(STEUER_ID[-1]) + 1) % 10)
+    text = f"IBAN {bad_iban} ID {bad_id}"
+    assert found([], text, patterns=PATTERNS) == []
+    assert found([], text, ocr=True, patterns=PATTERNS) == [bad_iban, bad_id]
+
+
+def test_ocr_placeholder_same_for_misread_variants():
+    m = Matcher(terms(("Lehmann", "NAME")))
+    text = "Lehmann und Lehrnann"
+    assert with_placeholders(text, m.find(text, ocr=True)) == "[NAME_1] und [NAME_1]"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("IBAN DES9 3704 0044 0532 0130 00", "DES9 3704 0044 0532 0130 00"),
+    ("IBAN DEEP 1704 0044 0532 0130 00", "DEEP 1704 0044 0532 0130 00"),
+    ("IBAN DED 3704 0044 0532 6139.00", "DED 3704 0044 0532 6139.00"),
+    ("IBAN DE89 3704 0044 0533 130% -", "DE89 3704 0044 0533 130%"),
+])
+def test_ocr_misread_iban(text, expected):
+    assert found([], text, ocr=True, patterns=PATTERNS) == [expected]
+
+
+def test_ocr_misread_steuer_id():
+    text = f"Identifikationsnummer {STEUER_ID[:2]} O{STEUER_ID[3:5]} {STEUER_ID[5:8]} 7l9"
+    assert len(found([], text, ocr=True, patterns=PATTERNS)) == 1
+
+
+def test_ocr_patterns_ignore_uppercase_tax_text():
+    text = ("LOHNSTEUERBESCHEINIGUNG 2025 STEUERKLASSE III EUR 45 000 00 BRUTTO 1.234,56 "
+            "AZ 2025 12 345 ST 1234 5678 KIST RK 412,07 SV-BRUTTO RV 45.000,00")
+    assert found([], text, ocr=True, patterns=PATTERNS) == []
+
+
+@needs_tesseract
+def test_bad_scan_quality_warns(tmp_path):
+    from PIL import ImageFilter
+
+    src = _render(["Herrn Max Mustermann", "Betrag 1.234,56 EUR"], tmp_path / "gut.png")
+    report = process(src, Matcher(terms(("Mustermann", "NAME"))), None, None)
+    assert report.warnings == []
+
+    img = Image.open(src).convert("L")
+    small = img.resize((img.width // 4, img.height // 4)).filter(ImageFilter.GaussianBlur(1.2))
+    small.resize(img.size).save(tmp_path / "schlecht.png")
+    report = process(tmp_path / "schlecht.png", Matcher(terms(("Mustermann", "NAME"))), None, None)
+    assert report.warnings and ("Scanqualität" in report.warnings[0] or "kein Text" in report.warnings[0])
+
+
+@needs_tesseract
+def test_multiple_ocr_passes_count_each_spot_once(tmp_path):
+    src = _render(["Herrn Max Mustermann", "Betrag 1.234,56 EUR"], tmp_path / "foto.png")
+    report = process(src, Matcher(terms(("Max Mustermann", "NAME"))), tmp_path / "o.png", None)
+    assert [f.category for f in report.findings] == ["NAME"]
+    assert report.residual == []
+
+
+# --------------------------------------------------------------------------- Ausnahmen, Platzhalter, CSV
+
+def test_exceptions_in_matcher():
+    m = Matcher(terms(("Meier", "NAME"), ("Lehmann", "NAME")), exceptions=["Maier", "Lehmann GmbH"])
+    text = "Meier, Maier, Herr Lehmann, LEHMANN  GmbH"
+    assert [x.text(text) for x in m.find(text, ocr=True)] == ["Meier", "Lehmann"]
+
+
+def test_placeholders_stable_across_documents(tmp_path):
+    db = TermDB(tmp_path / "t.db")
+    first = db.placeholder("NAME", "begriff:1", "Friedemann Lehmann")
+    assert db.placeholder("NAME", "begriff:2", "Erika Lehmann") == "[NAME_2]"
+    assert db.placeholder("IBAN", "de89", IBAN) == "[IBAN_1]"
+    db.close()
+    db = TermDB(tmp_path / "t.db")  # neu geöffnet: gleiche Nummern
+    assert db.placeholder("NAME", "begriff:1", "Friedemann Lehmann") == first == "[NAME_1]"
+    assert db.placeholder_map()["[NAME_2]"] == "Erika Lehmann"
+
+
+def test_restore():
+    from data_black.db import restore
+
+    text, n, unknown = restore("[NAME_1] und [NAME_1], [KONTO_2] [X]", {"[NAME_1]": "Max"})
+    assert (text, n, unknown) == ("Max und Max, [KONTO_2] [X]", 2, ["[KONTO_2]"])
+
+
+def test_restore_uses_database_value_not_ocr_misreading():
+    db_terms = terms(("Lehmann", "NAME"))
+    m = Matcher(db_terms)
+    mapping = {}
+
+    def namer(category, key, value):
+        mapping[f"[{category}_1]"] = value
+        return f"[{category}_1]"
+
+    with_placeholders("Herr Lehrnann", m.find("Herr Lehrnann", ocr=True), namer)
+    assert mapping == {"[NAME_1]": "Lehmann"}
+
+
+def test_inbox_uses_same_placeholders_for_all_documents(sample_pdf, tmp_path):
+    from data_black.inbox import run_inbox
+    from data_black.matcher import build_matcher
+
+    db = TermDB(tmp_path / "t.db")
+    db.add("Erika Mustermann", category="NAME")
+    db.add("Max Mustermann", category="NAME")
+    base = tmp_path / "ablage"
+    (base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, base / "inbox" / "a.pdf")
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "Antrag von Max Mustermann", fontsize=11)
+    doc.save(base / "inbox" / "b.pdf")
+
+    run_inbox(base, build_matcher(db), namer=db.placeholder)
+    a = (base / "output" / "a.txt").read_text()
+    b = (base / "output" / "b.txt").read_text()
+    max_placeholder = next(k for k, v in db.placeholder_map().items() if v == "Max Mustermann")
+    assert f"Herrn {max_placeholder}" in a and f"Antrag von {max_placeholder}" in b
+
+
+def test_update_term(tmp_path):
+    db = TermDB(tmp_path / "t.db")
+    t = db.add("Bemman", category="name")
+    assert db.update(t.id, "Lehmann", "auto", "NAME") == Term(t.id, "Lehmann", "text", "NAME")
+    db.add("Meier")
+    with pytest.raises(ValueError, match="schon"):
+        db.update(t.id, "Meier", "text", "NAME")
+
+
+def test_csv_export_import_roundtrip(tmp_path):
+    db = TermDB(tmp_path / "a.db")
+    db.add("Friedemann Lehmann", category="NAME")
+    db.add("DE89 3704 0044 0532 0130 00", category="KONTO")
+    db.add(r"Az\. \d+", kind="regex", category="AKTENZEICHEN")
+    db.add_exception("Lehmann GmbH")
+    path = tmp_path / "sicherung.csv"
+    assert db.export_csv(path) == 4
+    assert path.stat().st_mode & 0o077 == 0
+
+    other = TermDB(tmp_path / "b.db")
+    assert other.import_csv(path) == (4, 0)
+    assert other.import_csv(path) == (0, 4)
+    assert [(t.value, t.kind, t.category) for t in other.all()] == [
+        (t.value, t.kind, t.category) for t in db.all()]
+    assert [e.value for e in other.exceptions()] == ["Lehmann GmbH"]
+
+
+def test_cli_exceptions_export_restore(tmp_path, capsys, monkeypatch):
+    import io
+
+    db = str(tmp_path / "t.db")
+    assert main(["--db", db, "ausnahme", "add", "Maier"]) == 0
+    assert main(["--db", db, "ausnahme", "list"]) == 0
+    assert "Maier" in capsys.readouterr().out
+    assert main(["--db", db, "export", str(tmp_path / "x.csv")]) == 0
+    assert "Maier;;ausnahme" in (tmp_path / "x.csv").read_text()
+    capsys.readouterr()
+
+    TermDB(db).placeholder("NAME", "begriff:1", "Max Mustermann")
+    monkeypatch.setattr("sys.stdin", io.StringIO("Hallo [NAME_1]!"))
+    assert main(["--db", db, "restore"]) == 0
+    assert capsys.readouterr().out == "Hallo Max Mustermann!\n"
+
+
+# --------------------------------------------------------------------------- Lecks (Regression)
+
+def _name_png(text="Erika Mustermann", size=(1200, 200)):
+    import io
+
+    img = Image.new("RGB", size, "white")
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 48)
+    except OSError:
+        font = ImageFont.load_default(size=48)
+    ImageDraw.Draw(img).text((40, 60), text, fill="black", font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _readable_by_ocr(pdf: Path, matcher) -> bool:
+    from data_black.redact import ocr_layers
+
+    with pymupdf.open(pdf) as doc:
+        for page in doc:
+            pix = page.get_pixmap(dpi=200)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            if any(matcher.find(layer.text, True) for layer in ocr_layers(img, lambda b: b)):
+                return True
+    return False
+
+
+NAME_MATCHER = Matcher(terms(("Erika Mustermann", "NAME")))
+
+
+@needs_tesseract
+def test_leak_name_in_embedded_image_on_digital_page(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 72), "Anlage zum Bescheid 2025 mit viel normalem Text, Betrag 1.234,56 EUR", fontsize=10)
+    page.insert_image(pymupdf.Rect(50, 120, 500, 195), stream=_name_png())
+    doc.save(tmp_path / "in.pdf")
+    assert _readable_by_ocr(tmp_path / "in.pdf", NAME_MATCHER)
+
+    report = process(tmp_path / "in.pdf", NAME_MATCHER, tmp_path / "out.pdf", None)
+    assert report.ocr_pages == [1] and report.ok
+    assert not _readable_by_ocr(tmp_path / "out.pdf", NAME_MATCHER)
+    assert "1.234,56" in all_text(tmp_path / "out.pdf")
+
+
+@needs_tesseract
+def test_leak_text_as_vector_paths(tmp_path):
+    src = pymupdf.open()
+    src.new_page().insert_text((50, 100), "Erika Mustermann", fontsize=24)
+    svg = src[0].get_svg_image(text_as_path=True)
+    vector = pymupdf.open("pdf", pymupdf.open("svg", svg.encode()).convert_to_pdf())
+    vector.save(tmp_path / "in.pdf")
+    assert vector[0].get_text().strip() == ""
+
+    process(tmp_path / "in.pdf", NAME_MATCHER, tmp_path / "out.pdf", None)
+    assert not _readable_by_ocr(tmp_path / "out.pdf", NAME_MATCHER)
+
+
+def test_leak_bookmarks(tmp_path):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "Bescheid", fontsize=11)
+    doc.set_toc([[1, "Bescheid für Erika Mustermann", 1], [1, "Anlage", 1]])
+    doc.save(tmp_path / "in.pdf")
+    report = process(tmp_path / "in.pdf", NAME_MATCHER, tmp_path / "out.pdf", None)
+    assert report.ok
+    assert [t[1] for t in pymupdf.open(tmp_path / "out.pdf").get_toc()] == ["Bescheid für [NAME_1]", "Anlage"]
+
+
+def test_safe_filename():
+    from data_black.redact import safe_filename
+
+    m = Matcher(terms(("Erika Mustermann", "NAME"), ("4711-0815", "KUNDE")))
+    assert safe_filename("Lohnsteuer_Erika_Mustermann_2025", m) == "Lohnsteuer_[NAME_1]_2025"
+    assert safe_filename("Rechnung-4711-0815", m) == "Rechnung-[KUNDE_1]"
+    assert safe_filename("Steuerbescheid 2025", m) == "Steuerbescheid 2025"
+
+
+def test_inbox_removes_private_data_from_file_and_folder_names(sample_pdf, tmp_path):
+    from data_black.inbox import run_inbox
+
+    base = tmp_path / "ablage"
+    folder = base / "inbox" / "Erika Mustermann"
+    folder.mkdir(parents=True)
+    shutil.copy(sample_pdf, folder / "Bescheid_Erika_Mustermann.pdf")
+    result = run_inbox(base, Matcher(terms(("Erika Mustermann", "NAME"))))
+    assert len(result.done) == 1
+    out = sorted(p.relative_to(base / "output").as_posix() for p in (base / "output").rglob("*") if p.is_file())
+    assert out == ["[NAME_1]/Bescheid_[NAME_1].pdf", "[NAME_1]/Bescheid_[NAME_1].txt"]
+    # Originale behalten ihren Namen (bleiben lokal)
+    assert (base / "originals" / "Erika Mustermann" / "Bescheid_Erika_Mustermann.pdf").exists()
+
+
+@needs_tesseract
+def test_multipage_tiff_becomes_pdf(tmp_path):
+    from data_black.inbox import run_inbox
+
+    base = tmp_path / "ablage"
+    (base / "inbox").mkdir(parents=True)
+    import io
+    pages = [Image.open(io.BytesIO(_name_png("Seite eins ohne Namen"))).convert("RGB"),
+             Image.open(io.BytesIO(_name_png())).convert("RGB")]
+    pages[0].save(base / "inbox" / "scan.tif", save_all=True, append_images=pages[1:])
+
+    result = run_inbox(base, NAME_MATCHER)
+    assert [f.page for f in result.done[0].findings] == [2]
+    out = base / "output" / "scan.pdf"
+    assert pymupdf.open(out).page_count == 2
+    assert not _readable_by_ocr(out, NAME_MATCHER)
+
+
+@needs_tesseract
+@pytest.mark.skipif(shutil.which("sips") is None, reason="HEIC nur unter macOS (sips)")
+def test_heic_photo(tmp_path):
+    import io
+    import subprocess
+
+    from data_black.inbox import run_inbox
+
+    base = tmp_path / "ablage"
+    (base / "inbox").mkdir(parents=True)
+    png = tmp_path / "foto.png"
+    Image.open(io.BytesIO(_name_png())).save(png)
+    subprocess.run(["sips", "-s", "format", "heic", str(png), "--out", str(base / "inbox" / "IMG_0001.HEIC")],
+                   check=True, capture_output=True)
+
+    result = run_inbox(base, NAME_MATCHER)
+    assert [f.category for f in result.done[0].findings] == ["NAME"]
+    assert (base / "output" / "IMG_0001.jpg").exists()
+    assert (base / "originals" / "IMG_0001.HEIC").exists()
+
+
+# --------------------------------------------------------------------------- Datum, Straßen
+
+@pytest.mark.parametrize("text", ["01.02.1985", "1.2.1985", "01.02.85", "1. Februar 1985",
+                                  "01. Feb. 1985", "01/02/1985", "1985-02-01", "1 . 2 . 1985"])
+def test_birthdate_variants(text):
+    assert found(["01.02.1985"], f"geboren am {text} in Musterstadt") == [text]
+
+
+@pytest.mark.parametrize("text", ["01.02.1986", "11.02.1985", "01.12.1985", "101.02.1985", "01.02.19851"])
+def test_birthdate_no_false_positives(text):
+    assert found(["01.02.1985"], f"Datum {text}") == []
+
+
+@pytest.mark.parametrize("term,text", [
+    ("Musterstraße 12", "Musterstr. 12"), ("Musterstraße 12", "MUSTERSTRASSE 12"),
+    ("Musterstr. 12", "Musterstraße 12"), ("Musterstrasse 12", "Musterstr 12"),
+])
+def test_street_abbreviations(term, text):
+    assert found([term], f"wohnhaft {text}, 12345 Musterstadt") == [text]
+
+
+def test_street_no_false_positives():
+    assert found(["Musterstraße 12"], "Musterstraße 123, Musterweg 12, Hauptstraße 12") == []
+
+
+def test_db_folder_private(tmp_path):
+    TermDB(tmp_path / "neu" / "terms.db")
+    assert (tmp_path / "neu").stat().st_mode & 0o077 == 0
+
+
+def test_cli_version(capsys):
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    assert "data-black" in capsys.readouterr().out

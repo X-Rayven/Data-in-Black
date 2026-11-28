@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+
+# --- Private Daten: NIEMALS committen ---
+# Begriffs-Datenbank (falls lokal statt in ~/.data_black abgelegt)
+*.db
+*.sqlite
+*.sqlite3
+# Eigene Dokumente und Ergebnisse
+dokumente/
+geschwaerzt/
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.heic
+*_geschwaerzt.*
+begriffe*.csv
+begriffe*.txt
+
+.DS_Store
+
+# Ordner-Workflow
+inbox/
+output/
+originals/
+data-black.app/
+
+# Ausnahmen: erfundene Beispiele, Logo und Screenshots gehören ins Repo
+!examples/
+!examples/**
+!assets/
+!assets/**

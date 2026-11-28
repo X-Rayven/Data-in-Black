@@ -1,0 +1,530 @@
+"""Schwärzen von PDFs und Bildern.
+
+Ablauf pro Seite/Bild:
+  1. Text mit Position jedes Zeichens gewinnen (PDF-Textebene, bei Scans per OCR).
+  2. Matcher auf dem Text laufen lassen.
+  3. Treffer auf Rechtecke abbilden und echt schwärzen: Im PDF wird der Text
+     entfernt (nicht nur überdeckt), Bildpixel werden überschrieben.
+  4. Ergebnis erneut durchsuchen (Verifikation).
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+from collections import Counter
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Callable
+
+import pymupdf
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
+
+from .matcher import Match, Matcher, Namer, with_placeholders
+
+# iPhone-Fotos: werden unter macOS mit dem eingebauten sips in JPEG umgewandelt.
+HEIC_SUFFIXES = {".heic", ".heif"}
+TIFF_SUFFIXES = {".tif", ".tiff"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"} | TIFF_SUFFIXES | HEIC_SUFFIXES
+PDF_SUFFIXES = {".pdf"}
+SUPPORTED_SUFFIXES = IMAGE_SUFFIXES | PDF_SUFFIXES
+
+Rect = tuple[float, float, float, float]
+
+
+class TextLayer:
+    """Text einer Seite plus Rechteck und Zeilennummer für jedes Zeichen."""
+
+    def __init__(self, ocr: bool = False):
+        self.chars: list[str] = []
+        self.rects: list[Rect | None] = []
+        self.lines: list[int] = []
+        # OCR-Text: tolerante Suche und etwas Rand, weil die Boxen ungenau sind.
+        self.ocr = ocr
+        self.pad = 0.15 if ocr else 0.0
+        # Durchschnittliche OCR-Sicherheit in Prozent (nur bei OCR).
+        self.confidence: float | None = None
+
+    def add(self, char: str, rect: Rect, line: int) -> None:
+        self.chars.append(char)
+        self.rects.append(rect)
+        self.lines.append(line)
+
+    def sep(self, char: str) -> None:
+        self.chars.append(char)
+        self.rects.append(None)
+        self.lines.append(-1)
+
+    @property
+    def text(self) -> str:
+        return "".join(self.chars)
+
+    def rects_for(self, start: int, end: int) -> list[Rect]:
+        """Ein Rechteck pro Zeile, die der Treffer berührt."""
+        groups: list[list[float]] = []
+        current_line = None
+        for i in range(start, end):
+            r = self.rects[i]
+            if r is None:
+                continue
+            if self.lines[i] == current_line:
+                g = groups[-1]
+                g[0], g[1], g[2], g[3] = min(g[0], r[0]), min(g[1], r[1]), max(g[2], r[2]), max(g[3], r[3])
+            else:
+                groups.append(list(r))
+                current_line = self.lines[i]
+        out = []
+        for x0, y0, x1, y1 in groups:
+            p = self.pad * (y1 - y0)
+            out.append((x0 - p, y0 - p, x1 + p, y1 + p))
+        return out
+
+
+@dataclass
+class Finding:
+    page: int
+    category: str
+    source: str
+    value: str
+
+
+@dataclass
+class Report:
+    path: Path
+    output: Path | None = None
+    text_output: Path | None = None
+    findings: list[Finding] = field(default_factory=list)
+    residual: list[Finding] = field(default_factory=list)
+    # Seiten, auf denen nicht geschwärzter Text nach dem Schwärzen woanders steht.
+    shifted: list[int] = field(default_factory=list)
+    ocr_pages: list[int] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    _seen: list = field(default_factory=list, repr=False)
+
+    @property
+    def ok(self) -> bool:
+        return not self.residual and not self.shifted
+
+    def add(self, page: int, layer: TextLayer, matches: list[Match], into: list[Finding]) -> None:
+        text = layer.text
+        for m in matches:
+            # Mehrere OCR-Durchgänge finden dieselbe Stelle leicht versetzt – nur einmal zählen.
+            rects = layer.rects_for(m.start, m.end)
+            if rects:
+                spot = rects[0]
+                if any(i == id(into) and p == page and _overlap(spot, r) > 0.3 for i, p, r in self._seen):
+                    continue
+                self._seen.append((id(into), page, spot))
+            into.append(Finding(page, m.category, m.source, " ".join(m.text(text).split())))
+
+    def counts(self) -> Counter:
+        return Counter(f.category for f in self.findings)
+
+
+def _overlap(a: Rect, b: Rect) -> float:
+    """Anteil der Überschneidung an der kleineren Fläche (0–1)."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0.0
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return w * h / smaller if smaller > 0 else 0.0
+
+
+# --------------------------------------------------------------------------- Textgewinnung
+
+def pdf_text_layer(page: pymupdf.Page) -> TextLayer:
+    """Text der Seite in Lesereihenfolge: Stücke auf derselben Höhe ergeben eine Zeile.
+
+    PDFs speichern Tabellenzellen oft als eigene Blöcke ("3." / "Bruttoarbeitslohn" /
+    "52.400,00"). Als eine Zeile mit Tabulatoren bleibt die Tabelle für die KI lesbar,
+    und Namen, die in mehrere Stücke zerlegt sind, werden trotzdem gefunden.
+    """
+    layer = TextLayer()
+    # Ohne TEXT_MEDIABOX_CLIP: auch Text außerhalb der sichtbaren Seite wird gefunden.
+    raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE)
+    lines = [(line, [ch for span in line["spans"] for ch in span["chars"]])
+             for block in raw["blocks"] if block.get("type") == 0 for line in block["lines"]]
+    lines = [(line, chars) for line, chars in lines if chars]
+
+    rows: list[list] = []
+    for line, chars in _reading_order(lines):
+        y0, y1 = line["bbox"][1], line["bbox"][3]
+        horizontal = abs(line["dir"][1]) < 0.01
+        if (rows and horizontal and rows[-1][0] and abs((y0 + y1) / 2 - rows[-1][1]) <= 0.5 * (y1 - y0)):
+            rows[-1][3].append((line, chars))
+        else:
+            rows.append([horizontal, (y0 + y1) / 2, y1 - y0, [(line, chars)]])
+
+    line_id = 0
+    for _, _, height, parts in rows:
+        if layer.chars:
+            layer.sep("\n")
+        prev_part_end = None
+        for line, chars in sorted(parts, key=lambda p: p[0]["bbox"][0]):
+            if prev_part_end is not None:
+                gap = line["bbox"][0] - prev_part_end
+                layer.sep("\t" if gap > 1.5 * height else " ")
+            prev = None
+            for ch in chars:
+                c = ch["c"]
+                # Manche PDFs setzen Wortabstände nur über die Position, ohne Leerzeichen.
+                if (prev is not None and not c.isspace() and layer.chars[-1] not in " \t"
+                        and ch["bbox"][0] - prev[2] > 0.25 * height):
+                    layer.sep(" ")
+                layer.add(c, tuple(ch["bbox"]), line_id)
+                prev = ch["bbox"]
+            prev_part_end = line["bbox"][2]
+            line_id += 1
+    return layer
+
+
+def _reading_order(lines: list) -> list:
+    """Waagerechte Zeilen von oben nach unten (gleiche Höhe: links nach rechts), Rest danach."""
+    horizontal = [lc for lc in lines if abs(lc[0]["dir"][1]) < 0.01]
+    other = [lc for lc in lines if abs(lc[0]["dir"][1]) >= 0.01]
+    horizontal.sort(key=lambda lc: ((lc[0]["bbox"][1] + lc[0]["bbox"][3]) / 2, lc[0]["bbox"][0]))
+    return horizontal + other
+
+
+@lru_cache(maxsize=1)
+def ocr_lang() -> str:
+    import pytesseract
+
+    available = set(pytesseract.get_languages(config=""))
+    langs = [l for l in ("deu", "eng") if l in available]
+    return "+".join(langs) or "eng"
+
+
+def ocr_text_layer(img: Image.Image, to_target: Callable[[Rect], Rect], config: str = "") -> TextLayer:
+    import pytesseract
+
+    data = pytesseract.image_to_data(img, lang=ocr_lang(), config=config,
+                                     output_type=pytesseract.Output.DICT)
+    layer = TextLayer(ocr=True)
+    line_keys: dict[tuple, int] = {}
+    confidences = []
+    for i, word in enumerate(data["text"]):
+        word = word.strip()
+        if not word or float(data["conf"][i]) < 0:
+            continue
+        confidences.append(float(data["conf"][i]))
+        key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        if key not in line_keys:
+            line_keys[key] = len(line_keys)
+            if layer.chars:
+                layer.sep("\n")
+        elif layer.chars:
+            layer.sep(" ")
+        left, top, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
+        n = len(word)
+        # Tesseract liefert nur Wort-Boxen – auf die Zeichen gleichmäßig aufteilen.
+        for j, c in enumerate(word):
+            box = (left + w * j / n, top, left + w * (j + 1) / n, top + h)
+            layer.add(c, to_target(box), line_keys[key])
+    layer.confidence = sum(confidences) / len(confidences) if confidences else 0.0
+    return layer
+
+
+# Gute 300-dpi-Scans liegen bei 90–95 %, darunter steigt das Risiko übersehener Stellen.
+MIN_OCR_CONFIDENCE = 80
+
+
+def _check_scan_quality(report: Report, page: int, layer: TextLayer) -> None:
+    where = f"Seite {page}: " if report.path.suffix.lower() in PDF_SUFFIXES else ""
+    if not layer.text.strip():
+        report.warnings.append(f"{where}kein Text erkannt – Bild bitte selbst ansehen")
+    elif layer.confidence is not None and layer.confidence < MIN_OCR_CONFIDENCE:
+        report.warnings.append(f"{where}schlechte Scanqualität (OCR-Sicherheit {layer.confidence:.0f} %) "
+                               "– Ergebnis bitte selbst ansehen")
+
+
+def ocr_layers(img: Image.Image, to_target: Callable[[Rect], Rect]) -> list[TextLayer]:
+    """Mehrere OCR-Durchgänge – was einer übersieht, findet oft ein anderer.
+
+    Bei schlechten Scans fehlen sonst ganze Zeilen im erkannten Text, und was
+    nicht erkannt wird, kann auch nicht geschwärzt werden. Der erste Durchgang
+    liefert die beste Lesereihenfolge und wird für den KI-Text verwendet.
+    """
+    sharp = img.filter(ImageFilter.UnsharpMask(radius=2, percent=150))
+    return [
+        ocr_text_layer(img, to_target),                    # normales Seitenlayout
+        ocr_text_layer(sharp, to_target, "--psm 11"),      # verstreuter Text
+        ocr_text_layer(sharp, to_target, "--psm 6"),       # ein Textblock
+    ]
+
+
+def _ocr_pdf_page(page: pymupdf.Page, dpi: int, clip: Rect | None = None) -> list[TextLayer]:
+    """OCR der ganzen Seite oder nur eines Bereichs (z. B. eines eingebetteten Bildes)."""
+    area = pymupdf.Rect(clip) if clip else None
+    pix = page.get_pixmap(dpi=dpi, alpha=False, clip=area)
+    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    scale = 72 / dpi
+    derot = page.derotation_matrix
+    dx, dy = (area.x0, area.y0) if area else (0.0, 0.0)
+
+    def to_page(box: Rect) -> Rect:
+        r = pymupdf.Rect(box[0] * scale + dx, box[1] * scale + dy,
+                         box[2] * scale + dx, box[3] * scale + dy) * derot
+        return tuple(r.normalize())
+
+    return ocr_layers(img, to_page)
+
+
+# Bilder ab diesem Anteil an der Seitenfläche werden auf digitalen Seiten per OCR gelesen.
+MIN_IMAGE_SHARE = 0.01
+
+
+def ocr_regions(page: pymupdf.Page, layer: TextLayer, mode: str) -> list[Rect | None]:
+    """Welche Bereiche der Seite per OCR gelesen werden müssen (None = ganze Seite).
+
+    Neben reinen Scans gibt es Stellen, an denen ein Name sichtbar ist, aber nicht in
+    der Textebene steht: eingebettete Bilder (eingefügter Scan, Foto), Schrift als
+    Vektorgrafik und Schriften ohne lesbare Zeichenzuordnung.
+    """
+    if mode == "always":
+        return [None]
+    if mode == "never":
+        return []
+    text = layer.text.strip()
+    if text:
+        unreadable = sum(1 for c in text if c == "�" or "" <= c <= "")
+        if unreadable / len(text) > 0.2:
+            return [None]
+    if len(text) < 20 and (page.get_images() or len(page.get_drawings()) >= 10):
+        return [None]
+    page_area = abs(page.rect)
+    regions = []
+    for info in page.get_image_info():
+        r = pymupdf.Rect(info["bbox"]) & page.rect
+        if r.width >= 20 and r.height >= 10 and abs(r) / page_area >= MIN_IMAGE_SHARE:
+            regions.append(tuple(r))
+    if regions and page.rotation:
+        return [None]  # Bildausschnitte auf gedrehten Seiten: sicherheitshalber ganze Seite
+    return regions
+
+
+# --------------------------------------------------------------------------- PDF
+
+def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path | None,
+                ocr: str = "auto", dpi: int = 300, namer: Namer | None = None) -> Report:
+    """Mit ``out=None`` wird nur gesucht (Probelauf), nichts geschrieben."""
+    report = Report(path, out, text_out)
+    doc = pymupdf.open(path)
+    if doc.needs_pass:
+        raise RuntimeError("PDF ist passwortgeschützt")
+    # Formularfelder und Kommentare in den Seiteninhalt übernehmen – ausgefüllte
+    # Steuerformulare haben ihre Werte sonst nur in den Feldern, nicht im Text.
+    try:
+        doc.bake()
+    except Exception as exc:  # pragma: no cover - abhängig vom PDF
+        report.warnings.append(f"Formularfelder konnten nicht übernommen werden: {exc}")
+
+    page_texts = []
+    kept: dict[int, list[tuple[str, float, float]]] = {}
+    regions: dict[int, list[Rect | None]] = {}
+    for page in doc:
+        layers = [pdf_text_layer(page)]
+        regions[page.number] = ocr_regions(page, layers[0], ocr)
+        for clip in regions[page.number]:
+            found_layers = _ocr_pdf_page(page, dpi, clip)
+            layers.extend(found_layers)
+            if clip is None:  # Qualität nur bei ganzen Seiten bewerten, nicht bei Logos
+                _check_scan_quality(report, page.number + 1, found_layers[0])
+        if regions[page.number]:
+            report.ocr_pages.append(page.number + 1)
+        rects: list[Rect] = []
+        for layer in layers:
+            matches = matcher.find(layer.text, layer.ocr)
+            report.add(page.number + 1, layer, matches, report.findings)
+            for m in matches:
+                rects.extend(layer.rects_for(m.start, m.end))
+        for r in rects:
+            page.add_redact_annot(r, fill=(0, 0, 0))
+        kept[page.number] = _kept_chars(layers[0], rects)
+        text_layer = next((l for l in layers if l.text.strip()), layers[0])
+        if text_out is not None:
+            page_texts.append(with_placeholders(
+                text_layer.text, matcher.find(text_layer.text, text_layer.ocr), namer))
+        page.apply_redactions(
+            images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+            graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,  # Tabellenlinien erhalten
+        )
+
+    _redact_toc(doc, matcher, report, namer)
+    if out is not None:
+        doc.scrub(
+            metadata=True, xml_metadata=True, attached_files=True, embedded_files=True,
+            javascript=True, thumbnails=True, remove_links=True, reset_fields=True,
+            hidden_text=False, redactions=False,
+        )
+        doc.save(out, garbage=4, deflate=True, clean=True)
+        _verify_pdf(out, matcher, report, dpi, kept, regions)
+    doc.close()
+    if text_out is not None:
+        text_out.write_text(_join_pages(page_texts), encoding="utf-8")
+    return report
+
+
+def _redact_toc(doc: pymupdf.Document, matcher: Matcher, report: Report, namer: Namer | None) -> None:
+    """Lesezeichen (Inhaltsverzeichnis) können Namen enthalten – durch Platzhalter ersetzen."""
+    toc = doc.get_toc(simple=False)
+    changed = False
+    for entry in toc:
+        title = entry[1]
+        matches = matcher.find(title)
+        if matches:
+            for m in matches:
+                report.findings.append(Finding(entry[2], m.category, m.source, m.value(title)))
+            entry[1] = with_placeholders(title, matches, namer)
+            changed = True
+    if changed:
+        doc.set_toc(toc)
+
+
+def _check_toc(doc: pymupdf.Document, matcher: Matcher, report: Report) -> None:
+    for level, title, page, *_ in doc.get_toc(simple=False):
+        for m in matcher.find(title):
+            report.residual.append(Finding(page, m.category, m.source, m.value(title)))
+
+
+def _kept_chars(layer: TextLayer, rects: list[Rect]) -> list[tuple[str, float, float]]:
+    """Zeichen, die das Schwärzen unverändert überstehen müssen."""
+    def hit(b: Rect) -> bool:
+        return any(b[0] < r[2] and b[2] > r[0] and b[1] < r[3] and b[3] > r[1] for r in rects)
+
+    return [(c, b[0], b[1]) for c, b in zip(layer.chars, layer.rects)
+            if b is not None and not c.isspace() and not hit(b)]
+
+
+def _verify_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
+                kept: dict[int, list[tuple[str, float, float]]],
+                regions: dict[int, list[Rect | None]]) -> None:
+    with pymupdf.open(out) as doc:
+        _check_toc(doc, matcher, report)
+        for page in doc:
+            layers = [pdf_text_layer(page)]
+            for clip in regions[page.number]:
+                layers.extend(_ocr_pdf_page(page, dpi, clip))
+            for layer in layers:
+                report.add(page.number + 1, layer, matcher.find(layer.text, layer.ocr), report.residual)
+            # Manche MuPDF-Versionen verschieben beim Entfernen den Rest der Zeile –
+            # dann landet Text unter den Balken (z. B. Ziffern eines Betrags).
+            now: dict[str, list[tuple[float, float]]] = {}
+            for c, b in zip(layers[0].chars, layers[0].rects):
+                if b is not None:
+                    now.setdefault(c, []).append((b[0], b[1]))
+            if any(not any(abs(x - nx) < 0.6 and abs(y - ny) < 0.6 for nx, ny in now.get(c, ()))
+                   for c, x, y in kept[page.number]):
+                report.shifted.append(page.number + 1)
+
+
+# --------------------------------------------------------------------------- Bilder
+
+def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path | None,
+                  namer: Namer | None = None) -> Report:
+    report = Report(path, out, text_out, ocr_pages=[1])
+    src = Image.open(path)
+    if getattr(src, "n_frames", 1) > 1:
+        raise RuntimeError("Mehrseitige Bilder werden nicht unterstützt – bitte vorher in PDF umwandeln")
+    img = ImageOps.exif_transpose(src)
+    img = img.convert("L" if img.mode in ("1", "L", "LA") else "RGB")
+
+    layers = ocr_layers(img, lambda box: box)
+    _check_scan_quality(report, 1, layers[0])
+    rects: list[Rect] = []
+    for layer in layers:
+        matches = matcher.find(layer.text, layer.ocr)
+        report.add(1, layer, matches, report.findings)
+        for m in matches:
+            rects.extend(layer.rects_for(m.start, m.end))
+
+    if out is not None:
+        draw = ImageDraw.Draw(img)
+        for r in rects:
+            draw.rectangle(r, fill=0)
+        # Ohne exif=/pnginfo= schreibt Pillow keine Metadaten (GPS, Kamera, ...).
+        save_kwargs = {"quality": 95} if out.suffix.lower() in (".jpg", ".jpeg") else {}
+        img.save(out, **save_kwargs)
+        for check in ocr_layers(Image.open(out), lambda box: box):
+            report.add(1, check, matcher.find(check.text, check.ocr), report.residual)
+    if text_out is not None:
+        main = layers[0]
+        text_out.write_text(with_placeholders(main.text, matcher.find(main.text, main.ocr), namer) + "\n",
+                            encoding="utf-8")
+    return report
+
+
+# --------------------------------------------------------------------------- Einstieg
+
+def process(path: Path, matcher: Matcher, out: Path | None, text_out: Path | None,
+            ocr: str = "auto", dpi: int = 300, namer: Namer | None = None) -> Report:
+    """``namer`` vergibt die Platzhalter im KI-Text, z. B. TermDB.placeholder für feste Nummern.
+
+    ``out`` sollte die Endung aus ``output_suffix`` haben (HEIC → .jpg, mehrseitiges TIFF → .pdf).
+    """
+    suffix = path.suffix.lower()
+    if suffix in PDF_SUFFIXES:
+        return process_pdf(path, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer)
+    if suffix in HEIC_SUFFIXES or (suffix in TIFF_SUFFIXES and _frames(path) > 1):
+        with tempfile.TemporaryDirectory() as tmp:
+            if suffix in HEIC_SUFFIXES:
+                converted = _heic_to_jpeg(path, Path(tmp))
+                report = process_image(converted, matcher, out, text_out, namer=namer)
+            else:
+                converted = Path(tmp) / "seiten.pdf"
+                with pymupdf.open(path) as pages:
+                    converted.write_bytes(pages.convert_to_pdf())
+                report = process_pdf(converted, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer)
+        report.path = path
+        return report
+    if suffix in IMAGE_SUFFIXES:
+        return process_image(path, matcher, out, text_out, namer=namer)
+    raise RuntimeError(f"Nicht unterstütztes Format: {suffix}")
+
+
+def output_suffix(path: Path) -> str:
+    """Endung der geschwärzten Datei – nicht jedes Eingangsformat lässt sich so schreiben."""
+    suffix = path.suffix.lower()
+    if suffix in HEIC_SUFFIXES:
+        return ".jpg"
+    if suffix in TIFF_SUFFIXES and _frames(path) > 1:
+        return ".pdf"
+    return suffix
+
+
+def safe_filename(name: str, matcher: Matcher, namer: Namer | None = None) -> str:
+    """Private Daten im Dateinamen ersetzen: 'Bescheid_Erika_Mustermann' → 'Bescheid_[NAME_1]'.
+
+    Der Dateiname geht mit an die KI – er darf nicht verraten, was im Dokument geschwärzt ist.
+    """
+    # Trenner als Leerzeichen lesen (gleiche Länge → gleiche Positionen im Original).
+    search = re.sub(r"[_\-.+]", " ", name)
+    matches = matcher.find(search)
+    return with_placeholders(name, matches, namer) if matches else name
+
+
+def _frames(path: Path) -> int:
+    try:
+        with Image.open(path) as img:
+            return getattr(img, "n_frames", 1)
+    except OSError:
+        return 1
+
+
+def _heic_to_jpeg(path: Path, folder: Path) -> Path:
+    if not shutil.which("sips"):
+        raise RuntimeError("HEIC-Fotos werden nur unter macOS unterstützt – bitte vorher in JPEG umwandeln")
+    target = folder / f"{path.stem}.jpg"
+    result = subprocess.run(["sips", "-s", "format", "jpeg", str(path), "--out", str(target)],
+                            capture_output=True, text=True)
+    if result.returncode or not target.exists():
+        raise RuntimeError(f"HEIC konnte nicht umgewandelt werden: {result.stderr.strip()}")
+    return target
+
+
+def _join_pages(texts: list[str]) -> str:
+    return "\n\n".join(f"--- Seite {i} ---\n{t}" for i, t in enumerate(texts, 1)) + "\n"

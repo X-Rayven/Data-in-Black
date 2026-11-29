@@ -4,6 +4,10 @@ Wo möglich wird eine Prüfziffer validiert, damit Beträge, Datumsangaben
 und andere Zahlen in Steuerunterlagen nicht fälschlich geschwärzt werden.
 In Scans (OCR) reicht eine falsch gelesene Ziffer, damit die Prüfziffer nicht
 mehr stimmt – dort gilt für IBAN und Steuer-ID deshalb die Form als Treffer.
+
+Kontext-Muster erkennen Werte an ihrer Beschriftung ("Kundennummer: 4711-0815",
+"geb. am 14.03.1985") – auch wenn der Wert nicht in der Datenbank steht.
+Geschwärzt wird nur der Wert, die Beschriftung bleibt für die KI lesbar.
 """
 
 from __future__ import annotations
@@ -24,14 +28,19 @@ class Pattern:
     # Großzügigere Variante für OCR-Text: Muster (Obermenge von regex) und Prüfung.
     ocr_regex: re.Pattern | None = None
     ocr_validate: Callable[[str], int] | None = None
+    # Nur diese Gruppe des Treffers schwärzen (Kontext-Muster: der Wert, nicht die Beschriftung).
+    group: str | None = None
 
     def finditer(self, text: str, ocr: bool = False) -> Iterator[tuple[int, int]]:
         rx = self.ocr_regex if ocr and self.ocr_regex else self.regex
         check = self.ocr_validate if ocr and self.ocr_validate else self.validate
         for m in rx.finditer(text):
-            length = len(m.group()) if check is None else check(m.group())
+            start, end = m.span(self.group) if self.group else m.span()
+            if start < 0:
+                continue
+            length = end - start if check is None else check(text[start:end])
             if length:
-                yield m.start(), m.start() + length
+                yield start, start + length
 
 
 def _digits(s: str) -> list[int]:
@@ -96,6 +105,31 @@ def _accept_if(pred: Callable[[str], bool]) -> Callable[[str], int]:
     return lambda s: len(s) if pred(s) else 0
 
 
+# --------------------------------------------------------------------------- Kontext-Muster
+
+# Wert hinter einer Beschriftung: Blöcke aus Buchstaben/Ziffern/-/./, jeder Block mit Ziffer,
+# damit kein folgendes Wort ("vom", "gültig") mitgeschwärzt wird.
+_ID_VALUE = (r"(?:[A-Z]{1,4} (?=[A-Z0-9\-/.]*\d))?"   # Präfix wie "AB 123456"
+             r"(?=[A-Z0-9\-/.]*\d)[A-Z0-9][A-Z0-9\-/.]*"
+             r"(?:[ ](?=[A-Z0-9\-/.]*\d)[A-Z0-9][A-Z0-9\-/.]*){0,3}")
+_DATE_VALUE = (r"\d{1,2}\s?\.\s?\d{1,2}\s?\.\s?(?:\d{4}|\d{2})(?!\d)"
+               r"|\d{1,2}\.?\s*(?:jan|feb|m(?:ä|ae|a)r|apr|mai|jun|jul|aug|sep|okt|nov|dez)[a-zä]*\.?\s+\d{4}")
+_PLATE_VALUE = r"[A-ZÄÖÜ]{1,3}[ -][A-Z]{1,2}[ -]?\d{1,4}[EH]?(?!\w)"
+_NR = r"[\s-]?(?:nummer|nr\.?)"
+
+
+def _id_value(value: str) -> int:
+    """Satzzeichen am Ende weglassen, mindestens 3 Ziffern verlangen ("Nr. 1" ist keine Kennung)."""
+    trimmed = value.rstrip(".-/ ")
+    return len(trimmed) if len(_digits(trimmed)) >= 3 else 0
+
+
+def _labelled(name: str, category: str, description: str, label: str, value: str = _ID_VALUE,
+              validate: Callable[[str], int] | None = _id_value) -> Pattern:
+    rx = re.compile(rf"(?<!\w)(?:{label})\s*(?:[:#]\s*)?(?P<wert>{value})", re.IGNORECASE)
+    return Pattern(name, category, description, rx, validate, group="wert")
+
+
 PATTERNS: list[Pattern] = [
     Pattern(
         "iban", "IBAN", "IBAN (mit Prüfsumme)",
@@ -141,4 +175,27 @@ PATTERNS: list[Pattern] = [
     ),
 ]
 
+CONTEXT_PATTERNS: list[Pattern] = [
+    _labelled("geburtsdatum", "GEBURTSDATUM", "Datum hinter „geb.“, „geboren am“, „Geburtsdatum“",
+              r"geb(?:oren)?\.?(?:\s*am)?|geburts(?:datum|tag)|geb\.-?\s?datum",
+              _DATE_VALUE, None),
+    _labelled("kundennummer", "KUNDENNUMMER", "Wert hinter „Kundennummer“, „Kunden-Nr.“, „Kd.-Nr.“",
+              rf"kunden{_NR}|kd\.?[\s-]?nr\.?"),
+    _labelled("vertragsnummer", "VERTRAGSNUMMER",
+              "Wert hinter „Vertragsnummer“, „Versicherungsscheinnummer“, „Policen-Nr.“",
+              rf"(?:vertrags|versicherungsschein|policen|police){_NR}"),
+    _labelled("personalnummer", "PERSONALNUMMER", "Wert hinter „Personalnummer“, „Pers.-Nr.“",
+              rf"personal{_NR}|pers\.?[\s-]?nr\.?"),
+    _labelled("versichertennummer", "VERSICHERTENNUMMER",
+              "Wert hinter „Versichertennummer“, „Mitgliedsnummer“, „KVNR“",
+              rf"(?:kranken)?versicherten{_NR}|mitglieds{_NR}|kvnr\.?"),
+    _labelled("kontonummer", "KONTONUMMER", "Wert hinter „Kontonummer“, „Depotnummer“, „Kto.-Nr.“",
+              rf"(?:konto|depot){_NR}|kto\.?[\s-]?nr\.?"),
+    _labelled("mandatsreferenz", "MANDATSREFERENZ", "Wert hinter „Mandatsreferenz“ (SEPA-Lastschrift)",
+              r"mandats[\s-]?referenz(?:nummer)?"),
+    _labelled("kennzeichen", "KENNZEICHEN", "Kfz-Kennzeichen hinter „Kennzeichen“, „amtl. Kennzeichen“",
+              r"(?:amtl\.?\s*|kfz[\s-]?)?kennzeichen", _PLATE_VALUE, None),
+]
+
+PATTERNS = PATTERNS + CONTEXT_PATTERNS
 PATTERNS_BY_NAME = {p.name: p for p in PATTERNS}

@@ -29,17 +29,33 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- PDFs und Bilder aufs App-Symbol ziehen → werden in die Inbox kopiert.
+       Rang "Alternate": data-black wird dadurch nicht zum Standardprogramm für PDFs. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>PDF oder Bild</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.adobe.pdf</string>
+        <string>public.image</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF
 
 cat > "$APP/Contents/MacOS/data-black" <<'EOF'
 #!/bin/zsh
-# Projektordner = Ordner, in dem die App liegt.
+# Projektordner = Ordner, in dem die App liegt. Ohne Ordner-Angabe merkt sich das
+# Programm den zuletzt gewählten Ablageordner (beim ersten Start: der Projektordner).
 DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$DIR"
 mkdir -p "$HOME/.data_black"
-exec "$DIR/.venv/bin/python" -m data_black.cli gui "$DIR" 2>>"$HOME/.data_black/app.log"
+exec "$DIR/.venv/bin/python" -m data_black.cli gui 2>>"$HOME/.data_black/app.log"
 EOF
 chmod +x "$APP/Contents/MacOS/data-black"
 

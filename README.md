@@ -14,18 +14,29 @@
   <img src="assets/vorher-nachher-pdf.png" alt="Lohnsteuerbescheinigung vorher und nachher" width="900">
 </p>
 
+## Inhalt
+
+- [Warum?](#warum) · [Programm](#programm) · [Beispiele](#beispiele) · [Installation](#installation-macos) · [Schnellstart](#schnellstart)
+- [Das Programmfenster](#das-programmfenster) – Begriffe, Ausnahmen, Testen, Schwärzen, Rückübersetzen, Tastenkürzel
+- [Begriffe und Suche](#begriffe-und-suche) · [Eingebaute Muster](#eingebaute-muster) · [Platzhalter](#platzhalter-und-rückübersetzung)
+- [Inbox-Workflow](#inbox-workflow) · [Was alles geschwärzt wird](#was-alles-geschwärzt-wird)
+- [Kommandozeile – alle Befehle](#kommandozeile--alle-befehle) · [Dateien und Speicherorte](#dateien-und-speicherorte)
+- [Datenschutz](#datenschutz) · [Grenzen](#grenzen--bitte-lesen) · [Fehlerbehebung](#fehlerbehebung) · [Entwicklung](#entwicklung)
+
 ## Warum?
 
 KI-Assistenten sind großartig für Steuererklärung, Nebenkostenabrechnung oder Vertragsfragen – aber die
-Dokumente dafür strotzen vor Namen, Adressen, IBANs und Steuer-IDs. **data-black** entfernt diese Daten
+Dokumente dafür strotzen vor Namen, Adressen, IBANs und Steuer-IDs. **data-black** entfernt diese Daten,
 *bevor* irgendetwas deinen Rechner verlässt:
 
-- 🗂️ **Eigene Begriffs-Datenbank** – Namen, Adresse, Vertrags- und Kundennummern, Geburtsdatum …
+- 🗂️ **Eigene Begriffs-Datenbank** – Namen, Adresse, Geburtsdatum, Vertrags- und Kundennummern …
 - 🔎 **Erkennt typische Daten automatisch**: IBAN, Steuer-ID, Steuernummer, Sozialversicherungsnummer,
   E-Mail, Telefon, Kreditkarte – mit **Prüfziffern**, damit **Beträge und Datumsangaben stehen bleiben**.
+- 🏷️ **Kontext-Erkennung**: Werte hinter Beschriftungen wie „Kundennummer:“, „Versichertennummer:“ oder
+  „geb. am“ werden geschwärzt – auch ohne Eintrag in der Datenbank.
 - ⬛ **Echte Schwärzung**: Im PDF wird der Text *entfernt*, nicht nur überdeckt. Bildpixel werden überschrieben.
 - 📷 **Scans und Handyfotos** (auch iPhone-HEIC) per OCR – mit toleranter Suche für Lesefehler.
-- 🧾 **KI-Text mit Platzhaltern**: `Herrn [NAME_1], IBAN [IBAN_1]` – gleich über alle Dokumente.
+- 🧾 **KI-Text mit Platzhaltern**: `Herrn [NAME_1], IBAN [IBAN_1]` – fest über alle Dokumente.
 - ↩️ **Rückübersetzung**: Die Antwort der KI bekommt mit einem Klick wieder die echten Namen.
 - 🔒 **100 % lokal** – kein Netzwerk, keine Cloud, keine Telemetrie.
 
@@ -47,18 +58,22 @@ Im Ordner [`examples/`](examples) liegen zwei **erfundene** Dokumente – jeweil
 |---|---|---|
 | [Lohnsteuerbescheinigung (PDF)](examples/vorher/Lohnsteuerbescheinigung_Erika_Mustermann_2025.pdf) | [PDF](examples/nachher/Lohnsteuerbescheinigung_%5BNAME_1%5D_2025.pdf) | [.txt](examples/nachher/Lohnsteuerbescheinigung_%5BNAME_1%5D_2025.txt) |
 | [Steuerbescheid (Scan)](examples/vorher/Steuerbescheid_Scan.png) | [PNG](examples/nachher/Steuerbescheid_Scan.png) | [.txt](examples/nachher/Steuerbescheid_Scan.txt) |
+| | | [KI-Paket (beide)](examples/nachher/KI-Paket.md) |
 
-Achte auf die Details: Der **Dateiname** verliert den Namen, „Musterstr. 12“ wird über den Begriff
-„Musterstraße 12“ gefunden, „14. März 1985“ über „14.03.1985“, der Arbeitgeber „Mustermann &amp; Söhne GmbH“
-bleibt dank **Ausnahme** stehen – und `[NAME_1]` ist in beiden Dokumenten dieselbe Person.
+Achte auf die Details:
+
+- Der **Dateiname** verliert den Namen: `…_Erika_Mustermann_…` → `…_[NAME_1]_…`
+- „Musterstr. 12“ wird über den Begriff „Musterstraße 12“ gefunden, „14. März 1985“ über „14.03.1985“.
+- Die **Versichertennummer** steht in keiner Begriffsliste – sie wird über ihre Beschriftung erkannt.
+- Der Arbeitgeber „Mustermann &amp; Söhne GmbH“ bleibt dank **Ausnahme** stehen.
+- `[NAME_1]` und `[IBAN_1]` sind in beiden Dokumenten **dieselben** – die KI erkennt den Zusammenhang.
 
 <p align="center">
   <img src="assets/vorher-nachher-scan.png" alt="Gescannter Steuerbescheid vorher und nachher" width="760">
 </p>
 
-Selbst ausprobieren: `examples/beispiel-begriffe.csv` im Reiter „Begriffe“ importieren, die Dateien aus
-`examples/vorher/` in die Inbox legen und schwärzen. Neu erzeugen lassen sich die Beispiele mit
-`.venv/bin/python examples/make_examples.py`.
+**Selbst ausprobieren:** `examples/beispiel-begriffe.csv` im Reiter „Begriffe“ importieren, die Dateien aus
+`examples/vorher/` per „Dateien hinzufügen …“ in die Inbox legen und schwärzen.
 
 ## Installation (macOS)
 
@@ -68,14 +83,187 @@ cd data-black
 ./setup.sh
 ```
 
-`setup.sh` installiert per Homebrew **Tesseract** (OCR) inkl. Deutsch, legt die Python-Umgebung `.venv` an
-und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
-Voraussetzungen: macOS 11+, [Homebrew](https://brew.sh), Python 3.10+.
+`setup.sh` prüft Homebrew und Python, installiert **Tesseract** (OCR) inkl. Deutsch, legt die
+Python-Umgebung `.venv` an und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
 
-> Wird der Projektordner verschoben, die App mit `./make_app.sh` neu bauen.
-> Unter Linux funktioniert alles außer App und HEIC: `pip install -e .` und `data-black gui`.
+| Voraussetzung | |
+|---|---|
+| macOS 11 oder neuer | für App, HEIC und „Im Finder zeigen“ |
+| [Homebrew](https://brew.sh) | installiert Tesseract |
+| Python 3.10+ | z. B. `brew install python` |
 
-## So funktioniert's
+- **Aktualisieren:** `git pull && ./setup.sh`
+- **Projektordner verschoben?** App neu bauen: `./make_app.sh`
+- **Linux:** alles außer App, HEIC und Dock-Funktionen – `pip install -e .`, Tesseract mit Deutsch
+  (`apt install tesseract-ocr tesseract-ocr-deu`), dann `data-black gui`.
+- **Deinstallieren:** Projektordner löschen; deine Daten liegen in `~/.data_black/` (siehe [Speicherorte](#dateien-und-speicherorte)).
+
+## Schnellstart
+
+1. **`data-black.app`** öffnen.
+2. Reiter **Begriffe**: deine Daten eintragen, z. B. `Erika Mustermann; Musterstraße 12; 14.03.1985` → Enter.
+3. Reiter **Schwärzen**: Dokumente per **„Dateien hinzufügen …“** oder durch Ziehen aufs App-Symbol in die
+   Inbox legen → **„Jetzt schwärzen“**.
+4. Die Dateien aus **`output/`** an die KI geben – oder **„KI-Texte kopieren“** und in den Chat einfügen.
+5. Die Antwort der KI im Reiter **Rückübersetzen** einfügen – fertig sind echte Namen statt Platzhaltern.
+
+## Das Programmfenster
+
+Starten: `data-black.app` doppelklicken (oder `Begriffe.command`, oder `.venv/bin/data-black gui`).
+
+### Begriffe
+
+| Funktion | So geht's |
+|---|---|
+| **Hinzufügen** | mehrere Begriffe mit `;` oder Zeilenumbruch trennen, Kategorie wählen oder eintippen, Enter |
+| **Namen aufteilen** | Häkchen „Bei Kategorie NAME: Vor- und Nachname zusätzlich einzeln eintragen“ (standardmäßig an) |
+| **Art** | automatisch, Text, Zahlenfolge oder Regex (siehe [Begriffe und Suche](#begriffe-und-suche)) |
+| **Suchen** | Suchfeld über der Liste (Cmd+F) |
+| **Sortieren** | Klick auf eine Spaltenüberschrift, erneuter Klick dreht die Reihenfolge um (▲/▼) |
+| **Bearbeiten** | Doppelklick oder Enter auf einen Eintrag, oder „Bearbeiten …“ |
+| **Löschen** | markieren (Cmd/Shift für mehrere) → Löschtaste oder „Ausgewählte löschen“ (mit Rückfrage) |
+| **Sichern / Importieren** | Begriffe *und* Ausnahmen als CSV (`begriff;kategorie;art`) |
+
+Aus „Erika Mustermann“ werden mit dem Häkchen drei Einträge: der ganze Name, „Erika“ und „Mustermann“.
+So wird auch „Mustermann, Erika“ oder „Frau Mustermann“ gefunden. Teile unter 4 Buchstaben („Max“, „Dr“,
+„von“) werden übersprungen – „Max“ träfe sonst auch „max. 500 €“. Einträge mit Ziffern (z. B. eine IBAN in
+der Kategorie NAME) werden nie aufgeteilt.
+
+### Ausnahmen
+
+Wörter, die **nie** geschwärzt werden, auch wenn sie einem Begriff oder Muster entsprechen – z. B.
+„Mustermann &amp; Söhne GmbH“, wenn der Firmenname stehen bleiben soll, oder „Maier“, wenn die tolerante
+Scan-Suche es für „Meier“ hält. Ein Treffer bleibt nur stehen, wenn er *vollständig* in der Ausnahme liegt.
+Ausnahmen sind bewusst **exakt** (keine Umlaut-Varianten, keine OCR-Toleranz) – eine zu großzügige Ausnahme
+könnte sonst echte Namen verschonen.
+
+### Testen
+
+Text eintippen oder einfügen – sofort wird **markiert**, was geschwärzt würde, mit Kategorie und
+Begründung („Begriff „Musterstraße 12““, „Muster: IBAN (mit Prüfsumme)“) und darunter, wie die KI den Text
+sieht. **„wie in einem Scan (OCR-tolerant)“** zeigt die großzügigere Suche für Scans und Fotos.
+Ideal, um neue Begriffe oder Ausnahmen auszuprobieren, ohne ein Dokument zu verarbeiten.
+
+### Schwärzen
+
+| Element | Funktion |
+|---|---|
+| **Ordner / Anderer Ordner …** | Ablage mit `inbox/`, `output/`, `originals/` – die Wahl wird gemerkt |
+| **Inbox / Output / Originale öffnen** | öffnet den Ordner im Finder |
+| **Dateien hinzufügen …** | *kopiert* PDFs und Bilder in die Inbox (das Original bleibt, wo es war) |
+| **Automatisch** | schwärzt neue Dateien in der Inbox selbstständig (siehe unten) |
+| **KI-Text (.txt) erzeugen** | legt zu jeder Datei eine `.txt` mit Platzhaltern an |
+| **Jetzt schwärzen** | verarbeitet die Inbox, mit Fortschrittsanzeige |
+| **Ergebnisliste** | ✓ fertig · ⚠ bitte selbst ansehen · ✗ fehlgeschlagen · – nicht unterstützt |
+| Klick / Doppelklick | Klick zeigt das ganze Ergebnis, Doppelklick öffnet die Datei |
+| **Im Finder zeigen** | markiert die ausgewählte Datei im Finder |
+| **KI-Texte kopieren** | alle KI-Texte des letzten Durchlaufs in die Zwischenablage – zum Einfügen in den Chat |
+
+**Dateien aufs App-Symbol ziehen:** PDFs und Bilder auf `data-black.app` im Dock oder Finder ziehen
+(oder Rechtsklick → „Öffnen mit“ → data-black) – sie werden in die Inbox kopiert, und das Programm springt
+zum Reiter „Schwärzen“. data-black wird dadurch *nicht* zum Standardprogramm für PDFs.
+
+**Automatisch:** Das Programm schaut alle 2 Sekunden in die Inbox und schwärzt, sobald sich dort nichts
+mehr ändert (Dateien also fertig kopiert sind). Fehlgeschlagene oder nicht unterstützte Dateien werden nicht
+endlos wiederholt – erst wieder, wenn sie sich ändern oder du „Jetzt schwärzen“ drückst.
+
+### Rückübersetzen
+
+Die Antwort der KI links oben einfügen – darunter steht sie mit den echten Werten. **„Ergebnis kopieren“**
+legt sie in die Zwischenablage. Rechts zeigt die **Zuordnung**, welcher Platzhalter wofür steht (mit Suche).
+**„Zuordnung zurücksetzen …“** löscht sie – die Nummerierung beginnt dann wieder bei 1, ältere KI-Antworten
+lassen sich danach aber nicht mehr zurückübersetzen.
+
+### Tastenkürzel
+
+| Kürzel | Wirkung |
+|---|---|
+| Cmd+1 … Cmd+5 | Reiter wechseln (Begriffe, Ausnahmen, Testen, Schwärzen, Rückübersetzen) |
+| Cmd+F | in den Begriffen suchen |
+| Enter | Begriffe/Ausnahmen hinzufügen – auch aus dem Kategorie-Feld |
+| Shift+Enter | neue Zeile im Eingabefeld |
+| Tab / Shift+Tab | nächstes / vorheriges Feld |
+| Escape | zurück ins Eingabefeld |
+| Enter / Doppelklick in der Liste | Begriff bearbeiten |
+| Löschtaste | markierte Begriffe bzw. Ausnahmen löschen |
+| Cmd+W, Cmd+Q | Beenden (fragt nach, wenn noch etwas ungespeichert im Eingabefeld steht) |
+
+Gemerkt werden: gewählter Ordner, Fenstergröße und -position, die Häkchen „Automatisch“ und „KI-Text“.
+
+## Begriffe und Suche
+
+| Art | Verhalten | Beispiel |
+|---|---|---|
+| **Text** (Standard bei Wörtern) | Groß-/Kleinschreibung egal, nur ganze Wörter, auch über Zeilenumbrüche | `Erika Mustermann` |
+| **Zahlenfolge** (automatisch erkannt) | Trennzeichen egal: `DE89 3704…` = `DE893704…` = `DE89-3704…` | `4711-0815-42` |
+| **Regex** | eigenes Muster für Sonderfälle | `Az\. \d+/\d+` |
+
+Die **Kategorie** wird zum Platzhalter im KI-Text: `[NAME_1]`, `[ADRESSE_2]`, `[GEBURTSDATUM_1]` …
+Vorschläge: NAME, ADRESSE, GEBURTSDATUM, KONTO, VERTRAG, ARBEITGEBER, KENNZEICHEN, PRIVAT – oder eigene.
+
+**Automatisch mitgedacht:**
+
+- **Umlaute:** „Müller“ = „Mueller“ = „Muller“, „ß“ = „ss“ – auch in der zerlegten Form, in der macOS
+  Dateinamen speichert („u“ + Trema). Akzente ebenso: „René“ findet auch „Rene“.
+- **Straßen:** „Musterstraße 12“ findet auch „Musterstrasse 12“ und „Musterstr. 12“ – und umgekehrt.
+- **Datum:** „14.03.1985“ findet auch „14.3.1985“, „14.03.85“, „14. März 1985“, „14. Mär. 1985“,
+  „14/03/1985“ und „1985-03-14“.
+- **Scans und Fotos** (OCR): typische Verwechslungen (`rn`↔`m`, `l`↔`I`↔`1`, `0`↔`O`, `ß`↔`B` …) und
+  1 falsches Zeichen bei 5–8 Buchstaben, 2 ab 9. Wörter bis 4 Buchstaben bleiben exakt (sonst träfe „Kurt“
+  auch „Kurs“).
+
+| | Digitale PDFs | Scans und Fotos (OCR) |
+|---|---|---|
+| Umlaute, NFD, Akzente, Straßen-Abkürzungen, Datumsformate | ✅ | ✅ |
+| OCR-Verwechslungen und falsche Zeichen | – (Text ist exakt) | ✅ |
+| IBAN / Steuer-ID | nur mit gültiger Prüfziffer | auch verlesen, z. B. `DES9 3704 …` |
+
+**Tipp:** Trag auch deine **eigene IBAN** ein – dann wird sie in Scans selbst mit mehreren Lesefehlern gefunden.
+
+## Eingebaute Muster
+
+Alle Muster sind standardmäßig aktiv. Anzeigen: `data-black patterns`. Auswahl beim Schwärzen:
+`--muster alle` (Standard), `--muster keine` oder z. B. `--muster iban,steuer_id,email`.
+
+| Name | Platzhalter | Erkennt | Beispiel |
+|---|---|---|---|
+| `iban` | `[IBAN_n]` | IBAN mit gültiger Prüfsumme | `DE89 3704 0044 0532 0130 00` |
+| `email` | `[EMAIL_n]` | E-Mail-Adressen | `erika@example.com` |
+| `steuer_id` | `[STEUER_ID_n]` | Steuer-ID (11 Ziffern, Prüfziffer) | `86 095 742 719` |
+| `steuernummer` | `[STEUERNUMMER_n]` | Steuernummer | `123/456/78901` |
+| `svnr` | `[SV_NUMMER_n]` | Sozialversicherungs-/Rentenversicherungsnummer | `12 010185 M 123` |
+| `telefon` | `[TELEFON_n]` | Telefonnummern | `030 1234567`, `+49 171 1234567` |
+| `kreditkarte` | `[KREDITKARTE_n]` | Kreditkartennummern (Luhn-Prüfung) | `4111 1111 1111 1111` |
+
+**Kontext-Muster** – geschwärzt wird nur der *Wert* hinter der Beschriftung, die Beschriftung bleibt für die
+KI lesbar. Der Wert muss mindestens 3 Ziffern enthalten („Nr. 1“ oder „siehe Anlage“ bleiben stehen):
+
+| Name | Platzhalter | Beschriftungen | Beispiel |
+|---|---|---|---|
+| `geburtsdatum` | `[GEBURTSDATUM_n]` | geb., geboren (am), Geburtsdatum, Geburtstag | `geb. am 14.03.1985` |
+| `kundennummer` | `[KUNDENNUMMER_n]` | Kundennummer, Kunden-Nr., Kd.-Nr. | `Kd.-Nr.: 98765` |
+| `vertragsnummer` | `[VERTRAGSNUMMER_n]` | Vertrags-, Versicherungsschein-, Policen-Nr. | `Policen-Nr. 55 123 456` |
+| `personalnummer` | `[PERSONALNUMMER_n]` | Personalnummer, Pers.-Nr. | `Pers.-Nr.: PN-0815-4711` |
+| `versichertennummer` | `[VERSICHERTENNUMMER_n]` | Versicherten-, Mitgliedsnummer, KVNR | `KVNR: A123456780` |
+| `kontonummer` | `[KONTONUMMER_n]` | Konto-, Depotnummer, Kto.-Nr. | `Depotnummer 987 654 321` |
+| `mandatsreferenz` | `[MANDATSREFERENZ_n]` | Mandatsreferenz (SEPA) | `Mandatsreferenz: MR-2025-004711` |
+| `kennzeichen` | `[KENNZEICHEN_n]` | Kennzeichen, amtl./Kfz-Kennzeichen | `amtl. Kennzeichen: M-AB 1234` |
+
+Findet ein Datenbank-Begriff und ein Muster dieselbe Stelle, gewinnt der Begriff – so bekommt ein Wert
+immer denselben Platzhalter.
+
+## Platzhalter und Rückübersetzung
+
+- Jeder Begriff bekommt **einen festen Platzhalter über alle Dokumente**: `[NAME_1]` ist in der
+  Lohnsteuerbescheinigung dieselbe Person wie im Steuerbescheid. Werte, die ein Muster findet, bekommen
+  ebenfalls einen festen Platzhalter (gleiche IBAN → gleicher Platzhalter).
+- Die Zuordnung liegt lokal in der Datenbank. Liest die OCR einen Namen falsch („Musterrnann“), wird
+  bei der Rückübersetzung trotzdem der richtige Wert aus der Datenbank eingesetzt.
+- Die Rückübersetzung versteht auch, was KIs aus Platzhaltern machen: `[Name_1]`, `[name_1]`, `[NAME 1]`,
+  `[NAME-1]`, `[ NAME_1 ]`, `NAME_1` oder `**[NAME_1]**`.
+- Unbekannte Platzhalter in eckigen Klammern (z. B. von der KI erfunden) bleiben stehen und werden gemeldet.
+
+## Inbox-Workflow
 
 ```
 data-black/
@@ -84,76 +272,18 @@ data-black/
 └── originals/   ← fertig verarbeitete Originale (bleiben lokal)
 ```
 
-1. **Begriffe** eintragen – einmalig, z. B. `Erika Mustermann; Musterstraße 12; 14.03.1985`
-2. Dokumente in die **Inbox** legen („Dateien hinzufügen …“ oder per Finder)
-3. **Jetzt schwärzen**
-4. Dateien aus **output/** an die KI geben
-5. Die Antwort der KI im Reiter **Rückübersetzen** einfügen
+- Ein Original wandert **nur bei Erfolg** nach `originals/`. Was in `inbox/` liegen bleibt, ist nicht fertig.
+- **Sicherheitsnetz:** Jede Datei wird nach dem Schwärzen **erneut durchsucht**. Findet sich noch etwas, oder
+  steht verbliebener Text nicht mehr an seiner alten Position, wird die Ausgabe verworfen und das Original
+  bleibt in der Inbox (Status ✗).
+- **⚠-Hinweis** bei Scans mit OCR-Sicherheit unter 80 % oder wenn gar kein Text erkannt wurde.
+- Es wird nie etwas überschrieben – bei gleichem Namen entsteht `bescheid (2).pdf`.
+- **Datei- und Ordnernamen** in `output/` werden ebenfalls geschwärzt; die Originale behalten ihren Namen.
+- Versteckte Dateien und Office-Sperrdateien (`~$…`) werden ignoriert.
+- **KI-Paket:** alle KI-Texte eines Durchlaufs in einer Datei – im Fenster „KI-Texte kopieren“, im Terminal
+  `data-black inbox --paket` (schreibt `output/KI-Paket_JJJJ-MM-TT_HH-MM.md`).
 
-### 1 · Begriffe
-
-- **Hinzufügen:** mehrere Begriffe mit `;` getrennt, Kategorie wählen oder frei eintippen, Enter.
-- **Namen werden aufgeteilt** (Häkchen, standardmäßig an): Aus „Erika Mustermann“ werden drei Einträge –
-  der ganze Name, „Erika“ und „Mustermann“. So wird auch „Mustermann, Erika“ oder „Frau Mustermann“ gefunden.
-  Teile unter 4 Buchstaben („Max“, „Dr“, „von“) werden übersprungen, sonst träfe „Max“ auch „max. 500 €“.
-- **Bearbeiten** per Doppelklick, **Löschen** mit der Löschtaste, **Suchen** über das Suchfeld.
-- **Sichern / Importieren** als CSV (`begriff;kategorie;art`) – auch die Ausnahmen.
-
-| Art | Verhalten |
-|---|---|
-| **Text** | Groß-/Kleinschreibung egal, ganze Wörter, auch über Zeilenumbrüche, Umlaute in allen Schreibweisen |
-| **Zahlenfolge** (automatisch erkannt) | Trennzeichen egal: `DE89 3704…` = `DE893704…` = `DE89-3704…` |
-| **Regex** | eigenes Muster für Sonderfälle, z. B. `Az\. \d+/\d+` |
-
-Die **Kategorie** wird zum Platzhalter im KI-Text: `[NAME_1]`, `[ADRESSE_2]`, `[GEBURTSDATUM_1]` …
-
-**Automatisch mitgedacht:**
-
-- **Straßen:** „Musterstraße 12“ findet auch „Musterstrasse 12“ und „Musterstr. 12“ – und umgekehrt.
-- **Datum:** „14.03.1985“ findet auch „14.3.1985“, „14.03.85“, „14. März 1985“, „14. Mär. 1985“,
-  „14/03/1985“ und „1985-03-14“.
-- **Umlaute:** „Müller“ = „Mueller“ = „Muller“, „ß“ = „ss“.
-
-**Tipp:** Trag auch deine **eigene IBAN** ein – dann wird sie in Scans selbst mit mehreren Lesefehlern gefunden.
-
-### 2 · Ausnahmen
-
-Wörter, die **nie** geschwärzt werden, auch wenn sie einem Begriff oder Muster entsprechen – z. B. der
-Firmenname „Mustermann &amp; Söhne GmbH“, wenn „Mustermann“ geschwärzt wird, oder „Maier“, wenn die tolerante
-Scan-Suche es für „Meier“ hält. Ein Treffer bleibt nur stehen, wenn er *vollständig* in der Ausnahme liegt.
-
-### 3 · Testen
-
-Text eintippen oder einfügen – sofort wird **markiert**, was geschwärzt würde, mit Begründung
-(„Begriff „Musterstraße 12““, „Muster: IBAN“) und der Ansicht, wie die KI den Text sieht.
-„Wie in einem Scan“ zeigt die tolerante OCR-Suche.
-
-### 4 · Schwärzen
-
-Fortschritt und Ergebnis pro Datei:
-
-| | |
-|---|---|
-| ✓ | fertig – liegt in `output/`, Original in `originals/` |
-| ⚠ | fertig, aber bitte selbst ansehen (z. B. schlechte Scanqualität) |
-| ✗ | fehlgeschlagen – bleibt in `inbox/`, Grund steht daneben |
-| – | Format nicht unterstützt – bleibt in `inbox/` |
-
-Sicherheitsnetz: Jede Datei wird nach dem Schwärzen **erneut durchsucht**. Findet sich noch etwas, oder steht
-verbliebener Text nicht mehr an seiner alten Position, wird die Ausgabe verworfen und das Original bleibt in
-der Inbox. Es wird nie etwas überschrieben (`bescheid (2).pdf`).
-
-Ohne Fenster: `Schwaerzen.command` doppelklicken oder `data-black inbox`.
-
-### 5 · Rückübersetzen
-
-> „Für **[NAME_1]** ergibt sich eine Erstattung auf **[IBAN_1]**“ →
-> „Für **Erika Mustermann** ergibt sich eine Erstattung auf **DE89 3704 …**“
-
-Jeder Begriff bekommt **einen festen Platzhalter über alle Dokumente**. Die KI erkennt so Zusammenhänge
-zwischen Lohnsteuerbescheinigung und Steuerbescheid, und die Rückübersetzung braucht keine Dokumentauswahl.
-Liest die OCR einen Namen falsch („Musterrnann“), wird trotzdem der richtige Wert aus der Datenbank eingesetzt.
-Unbekannte Platzhalter (von der KI erfunden) bleiben stehen und werden angezeigt.
+Ohne Fenster: `Schwaerzen.command` doppelklicken oder `data-black inbox` – auch dauerhaft mit `--beobachten`.
 
 ## Was alles geschwärzt wird
 
@@ -161,85 +291,190 @@ data-black schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit 
 
 | Stelle | Behandlung |
 |---|---|
-| Text im PDF | wird **entfernt** (nicht nur schwarz überdeckt) |
-| Ausgefüllte **Formularfelder** | werden in die Seite übernommen und dann geschwärzt |
+| Text im PDF | wird **entfernt** (nicht nur schwarz überdeckt); Beträge, Tabellenlinien und Layout bleiben |
+| Ausgefüllte **Formularfelder**, Kommentare | werden in die Seite übernommen und dann geschwärzt |
 | **Scans**, Seiten aus Bildern | OCR in drei Durchgängen, Bildpixel werden überschrieben |
-| **Eingebettete Bilder** auf digitalen Seiten (z. B. eingefügter Scan) | werden per OCR gelesen und geschwärzt |
+| **Eingebettete Bilder** auf digitalen Seiten (z. B. eingefügter Scan) | werden per OCR gelesen und geschwärzt; ihr Text erscheint im KI-Text als `[Bild]` |
+| In Streifen **gekachelte Scans** | werden als ganze Seite gelesen – kein Name wird an einer Grenze zerschnitten |
 | Schrift als **Vektorgrafik**, Schriften ohne lesbare Kodierung | werden erkannt und per OCR gelesen |
 | **Lesezeichen** (Inhaltsverzeichnis) | Treffer werden durch Platzhalter ersetzt |
 | **Dateiname** und Ordnernamen | `Bescheid_Erika_Mustermann.pdf` → `Bescheid_[NAME_1].pdf` |
 | **Metadaten** (Autor, Titel, XMP), Anhänge, Links, JavaScript, Vorschaubilder | werden entfernt |
 | **Foto-Metadaten** (EXIF, GPS, Kamera) | werden nicht mitgeschrieben |
+| Bilder mit **transparentem Hintergrund** | bekommen einen weißen Hintergrund, damit der Text lesbar ist |
 
-**Formate:** PDF, PNG, JPG, TIFF (auch mehrseitig → PDF), HEIC/HEIF (iPhone → JPG), BMP, WEBP.
+**Formate:**
 
-## Wie gesucht wird
+| Eingabe | Ausgabe |
+|---|---|
+| PDF | PDF |
+| PNG, JPG/JPEG, BMP, WEBP, TIFF (einseitig) | gleiches Format |
+| TIFF mehrseitig (Scanner) | PDF |
+| HEIC/HEIF (iPhone, nur macOS) | JPG |
 
-| | Digitale PDFs | Scans und Fotos (OCR) |
-|---|---|---|
-| Umlaute, Straßen-Abkürzungen, Datumsformate | ✅ | ✅ |
-| OCR-Verwechslungen (`rn`↔`m`, `l`↔`I`↔`1`, `0`↔`O`, `ß`↔`B` …) | – | ✅ |
-| Falsche Zeichen: 1 bei 5–8 Buchstaben, 2 ab 9 | – | ✅ |
-| Wörter mit bis zu 4 Buchstaben | exakt | exakt (sonst träfe „Kurt“ auch „Kurs“) |
-| IBAN / Steuer-ID | nur mit gültiger Prüfziffer | auch verlesen, z. B. `DES9 3704 …` |
+## Kommandozeile – alle Befehle
 
-Digitale PDFs enthalten den Text exakt – dort bleibt die Suche streng. Scans werden in **drei OCR-Durchgängen**
-gelesen (normal, „verstreuter Text“ und „Textblock“ auf einer geschärften Kopie), weil ein einzelner Durchgang
-bei schlechter Qualität ganze Zeilen übersieht. Tabellen bleiben im KI-Text Zeile für Zeile lesbar.
+```sh
+alias data-black="$PWD/.venv/bin/data-black"     # einmal pro Terminal-Fenster, im Projektordner
+data-black --help                                # Übersicht
+data-black BEFEHL --help                         # Hilfe zu einem Befehl
+```
+
+**Globale Optionen** (vor dem Befehl): `--db DATEI` – andere Datenbank (Standard `~/.data_black/terms.db`,
+alternativ Umgebungsvariable `DATA_BLACK_DB`) · `--version`
+
+### Begriffe und Ausnahmen
+
+| Befehl | Wirkung |
+|---|---|
+| `data-black add "Erika Mustermann" "Max Mustermann" -k NAME` | Begriffe hinzufügen (`-k/--kategorie`, Standard PRIVAT) |
+| `data-black add "Az\. \d+/\d+" --art regex -k AKTENZEICHEN` | Art festlegen: `auto` (Standard), `text`, `number`, `regex` |
+| `data-black list` | alle Begriffe mit ID |
+| `data-black list -k NAME -s muster` | filtern nach Kategorie (`-k`) und/oder Text (`-s/--suche`) |
+| `data-black remove 3 "Erika Mustermann"` | löschen per ID oder Wert (Groß-/Kleinschreibung egal) |
+| `data-black import begriffe.csv -k NAME` | Datei einlesen; `-k` = Kategorie für Zeilen ohne Angabe |
+| `data-black export sicherung.csv` | Begriffe + Ausnahmen sichern (Datei nur für dich lesbar) |
+| `data-black ausnahme add "Mustermann & Söhne GmbH"` | Ausnahme hinzufügen |
+| `data-black ausnahme list` | Ausnahmen anzeigen |
+| `data-black ausnahme remove 2 "Maier"` | Ausnahme löschen per ID oder Wert |
+| `data-black patterns` | alle eingebauten Muster |
+
+**CSV-Format** für `import`/`export` (Semikolon, UTF-8, Zeilen mit `#` werden ignoriert):
+
+```
+# begriff;kategorie;art
+Erika Mustermann;NAME
+4711-0815-42;KUNDE;number
+Az\. \d+/\d+;AKTENZEICHEN;regex
+Mustermann & Söhne GmbH;;ausnahme
+```
+
+Nur der Begriff pro Zeile reicht auch – die Kategorie kommt dann aus `-k`, die Art wird automatisch erkannt.
+
+### Dokumente
+
+| Befehl | Wirkung |
+|---|---|
+| `data-black inbox` | alles aus `inbox/` des aktuellen Ordners schwärzen |
+| `data-black inbox ~/Steuer` | anderen Ablageordner verwenden |
+| `data-black inbox --paket` | zusätzlich `output/KI-Paket_….md` mit allen KI-Texten |
+| `data-black inbox --ohne-text` | keine `.txt`-Dateien erzeugen |
+| `data-black inbox --beobachten` | weiterlaufen und neue Dateien automatisch schwärzen (Ende mit Ctrl+C) |
+| `data-black inbox --beobachten --intervall 10` | alle 10 statt 5 Sekunden nachsehen |
+| `data-black scan datei.pdf ordner/` | nur anzeigen, was gefunden würde – schreibt nichts |
+| `data-black redact datei.pdf --text` | einzelne Datei; Ergebnis daneben als `…_geschwaerzt.pdf` (+ `.txt`) |
+| `data-black redact *.pdf -o geschwaerzt/` | mehrere Dateien in einen Zielordner |
+
+Optionen für `inbox`, `scan` und `redact`:
+
+| Option | Wirkung |
+|---|---|
+| `--muster alle\|keine\|name1,name2` | welche [eingebauten Muster](#eingebaute-muster) aktiv sind (Standard: alle) |
+| `--ocr auto` | Standard: OCR für Scans, Bildbereiche, Vektorschrift und unlesbare Schriften |
+| `--ocr always` | OCR auf jeder PDF-Seite (gründlicher, langsamer) |
+| `--ocr never` | nie OCR auf PDF-Seiten (Bilder werden weiterhin gelesen) |
+| `--dpi 300` | Auflösung für die OCR von PDF-Seiten (72–1200, Standard 300) |
+
+`scan` eignet sich auch zum **Gegenprüfen** fremd geschwärzter Dateien: Exit-Code 3 heißt „private Daten gefunden“.
+`redact` verwirft eine unvollständig geschwärzte Ausgabe genau wie die Inbox; eine vorhandene
+`…_geschwaerzt`-Datei wird bei erneutem Aufruf überschrieben.
+
+### KI-Antworten
+
+| Befehl | Wirkung |
+|---|---|
+| `data-black restore antwort.txt` | Platzhalter durch echte Werte ersetzen und anzeigen |
+| `data-black restore antwort.txt -o echt.txt` | Ergebnis in eine Datei schreiben |
+| `pbpaste \| data-black restore \| pbcopy` | direkt aus der Zwischenablage zurück in die Zwischenablage (macOS) |
+| `data-black platzhalter` | Zuordnung Platzhalter → echter Wert anzeigen |
+| `data-black platzhalter -s erika` | Zuordnung durchsuchen |
+| `data-black platzhalter --zuruecksetzen` | Zuordnung löschen (mit Rückfrage; `--ja` ohne Rückfrage) |
+| `data-black gui [ORDNER]` | Programmfenster öffnen (ohne Ordner: zuletzt gewählter) |
+
+### Exit-Codes
+
+| Code | Bedeutung |
+|---|---|
+| 0 | alles in Ordnung |
+| 1 | Fehler, z. B. Datei nicht gefunden oder ungültige Eingabe |
+| 2 | Schwärzen fehlgeschlagen – die Ausgabe wurde verworfen |
+| 3 | `scan` hat private Daten gefunden |
+| 130 | mit Ctrl+C abgebrochen (z. B. `--beobachten`) |
+
+### Doppelklick-Starter
+
+| Datei | Wirkung |
+|---|---|
+| `data-black.app` | Programmfenster (ohne Terminal) – wird von `setup.sh` / `make_app.sh` gebaut |
+| `Begriffe.command` | Programmfenster über das Terminal |
+| `Schwaerzen.command` | `inbox/` des Projektordners schwärzen, Ergebnis im Terminal |
+
+## Dateien und Speicherorte
+
+| Ort | Inhalt |
+|---|---|
+| `~/.data_black/terms.db` | Begriffe, Ausnahmen, Platzhalter-Zuordnung, Einstellungen (Ordner und Datei nur für dich lesbar) |
+| `~/.data_black/app.log` | Fehlermeldungen der Mac-App |
+| `inbox/`, `output/`, `originals/` | im Projektordner oder im gewählten Ablageordner |
+| `data-black.app` | im Projektordner (nicht im Repo, wird gebaut) |
 
 ## Datenschutz
 
 - Alles läuft lokal. Es gibt keine Netzwerkzugriffe.
-- Die Datenbank liegt unter `~/.data_black/terms.db` (Ordner und Datei nur für dich lesbar, aber
-  **unverschlüsselt**). Sie enthält Begriffe, Ausnahmen und die Zuordnung der Platzhalter.
-- CSV-Sicherungen enthalten deine privaten Daten – sicher aufbewahren, nie an eine KI geben.
-- `inbox/`, `output/`, `originals/`, eigene PDFs/Bilder und die App sind per `.gitignore` ausgeschlossen.
+- Die Datenbank ist nur für dich lesbar, aber **unverschlüsselt**. Wer Zugriff auf deinen Benutzer hat,
+  kann sie lesen – nutze die Festplattenverschlüsselung (FileVault).
+- CSV-Sicherungen und die Zuordnung enthalten deine privaten Daten – sicher aufbewahren, nie an eine KI geben.
+- `inbox/`, `output/`, `originals/`, eigene PDFs/Bilder und die App sind per `.gitignore` vom Repo ausgeschlossen.
 
 ## Grenzen – bitte lesen
 
 - Erkannt wird nur, was in der Datenbank steht oder einem Muster entspricht. **Ein Name, den du nicht
   eingetragen hast, bleibt stehen.** Prüfe neue Dokumentarten anfangs kurz – der Reiter „Testen“ hilft.
 - **Bei Scans hängt alles an der OCR-Qualität.** Was nicht erkannt wird, kann nicht geschwärzt werden – das
-  Bild zeigt es trotzdem. Bei einer OCR-Sicherheit unter 80 % erscheint ein ⚠. Am besten mit 300 dpi scannen.
+  Bild zeigt es trotzdem. Bei einem ⚠ die Datei selbst ansehen. Am besten mit 300 dpi scannen.
   Handschrift und Unterschriften werden praktisch nicht erkannt.
-- Geburtsdaten werden nicht automatisch geschwärzt (nicht von anderen Daten unterscheidbar) – als Begriff eintragen.
+- Kontext-Muster erkennen nur Werte direkt hinter der Beschriftung auf derselben Zeile.
+- Geburtsdaten ohne Beschriftung werden nicht automatisch erkannt – als Begriff eintragen.
 - Die tolerante Scan-Suche schwärzt gelegentlich ein ähnliches Wort mit. Dafür gibt es die Ausnahmen.
 - Über einen Zeilenumbruch **getrennte** Wörter („Muster-⏎mann“) werden nicht gefunden.
 - PyMuPDF ist auf `<2` festgelegt: In 2.2 (MuPDF 1.28.6) verrutscht beim Schwärzen der Rest der Zeile. Die
   eingebaute Positionsprüfung würde das erkennen und die Datei zurückhalten.
 
-## Terminal
+## Fehlerbehebung
 
-```sh
-alias data-black="$PWD/.venv/bin/data-black"
-
-data-black gui                                   # Programmfenster
-data-black add "Erika Mustermann" -k NAME        # Begriff hinzufügen
-data-black list                                  # Begriffe anzeigen
-data-black remove 3                              # Begriff mit ID 3 löschen
-data-black ausnahme add "Mustermann & Söhne GmbH"   # Ausnahmen (auch: list, remove)
-data-black export sicherung.csv                  # Begriffe + Ausnahmen sichern
-data-black import sicherung.csv                  # … wieder einlesen
-data-black inbox                                 # inbox/ schwärzen
-data-black scan datei.pdf                        # nur anzeigen, was gefunden würde
-data-black redact datei.pdf --text               # einzelne Datei, Ergebnis daneben
-data-black restore antwort.txt                   # KI-Antwort zurückübersetzen (oder per Eingabe)
-data-black patterns                              # eingebaute Muster
-data-black inbox --muster iban,steuer_id         # nur bestimmte Muster
-data-black inbox --ocr always                    # OCR auf jeder Seite
-data-black --version
-```
+| Problem | Lösung |
+|---|---|
+| App startet nicht oder „nicht verifizierter Entwickler“ | einmal Rechtsklick → „Öffnen“; danach geht der Doppelklick |
+| App startet nach dem Verschieben des Projektordners nicht | `./make_app.sh` im Projektordner |
+| „Tesseract fehlt“ / OCR findet nichts | `./setup.sh` erneut ausführen (installiert Tesseract und Deutsch) |
+| Ein Name wird nicht geschwärzt | im Reiter „Testen“ prüfen; bei Scans „wie in einem Scan“ anhaken; Vor- und Nachname einzeln eintragen |
+| Es wird zu viel geschwärzt | Ausnahme anlegen |
+| Datei bleibt mit ✗ in der Inbox | Grund steht in der Ergebnisliste; bei „noch private Daten gefunden“ ggf. `--ocr always` versuchen |
+| ⚠ schlechte Scanqualität | Datei selbst ansehen, besser neu scannen (300 dpi, gerade, gut belichtet) |
+| Platzhalter-Nummern sollen neu beginnen | Reiter „Rückübersetzen“ → „Zuordnung zurücksetzen …“ |
+| Fehlermeldung der App | steht in `~/.data_black/app.log` |
 
 ## Entwicklung
 
 ```sh
-.venv/bin/pytest                                  # Tests
-.venv/bin/python -m data_black.icon --assets assets   # Logo, Banner, SVG neu erzeugen
-.venv/bin/python examples/make_examples.py        # Beispiele neu erzeugen
+.venv/bin/pytest                                       # Tests (Fenster-Tests brauchen einen Bildschirm)
+.venv/bin/python -m data_black.icon --assets assets    # Logo, Banner und SVG neu erzeugen
+.venv/bin/python examples/make_examples.py             # Beispiele und Vorher-nachher-Bilder neu erzeugen
+./make_app.sh                                          # Mac-App neu bauen
 ```
 
-Aufbau: `matcher.py` (Suche), `patterns.py` (IBAN, Steuer-ID …), `redact.py` (PDF/Bild schwärzen, OCR),
-`inbox.py` (Ordner-Workflow), `db.py` (Datenbank, Platzhalter), `gui.py` (Fenster), `cli.py` (Terminal).
+| Modul | Aufgabe |
+|---|---|
+| `matcher.py` | Suche: Begriffe, Umlaute, OCR-Toleranz, Ausnahmen, Platzhalter |
+| `patterns.py` | eingebaute Muster und Kontext-Muster |
+| `redact.py` | PDF/Bild schwärzen, OCR, Nachprüfung, Dateinamen |
+| `inbox.py` | Ordner-Workflow, KI-Paket |
+| `db.py` | Datenbank, Platzhalter-Zuordnung, Rückübersetzung, Einstellungen |
+| `gui.py` | Programmfenster |
+| `cli.py` | Kommandozeile |
+| `icon.py` | Logo und App-Symbol |
+
+Bitte nur **erfundene** Daten in Tests, Beispielen und Screenshots verwenden (Erika Mustermann & Co.).
 
 ## Lizenz
 

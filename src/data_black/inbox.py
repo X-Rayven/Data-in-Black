@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from .matcher import Matcher, Namer
@@ -31,15 +32,32 @@ def ensure_folders(base: Path) -> tuple[Path, Path, Path]:
 
 
 def inbox_files(base: Path) -> list[Path]:
-    return sorted(f for f in (base / INBOX).rglob("*") if f.is_file() and not f.name.startswith("."))
+    # Versteckte Dateien und Office-Sperrdateien ("~$Brief.docx") überspringen.
+    return sorted(f for f in (base / INBOX).rglob("*")
+                  if f.is_file() and not f.name.startswith((".", "~$")))
+
+
+def snapshot(base: Path) -> dict[Path, tuple[int, float]]:
+    """Größe und Änderungszeit aller Inbox-Dateien – zum Erkennen fertig kopierter Dateien."""
+    result = {}
+    for f in inbox_files(base) if (base / INBOX).is_dir() else []:
+        try:
+            st = f.stat()
+        except OSError:  # gerade verschoben oder gelöscht
+            continue
+        result[f] = (st.st_size, st.st_mtime)
+    return result
 
 
 def run_inbox(base: Path, matcher: Matcher, text: bool = True, ocr: str = "auto", dpi: int = 300,
-              on_file=None, namer: Namer | None = None) -> InboxResult:
-    """``on_file(rel, nummer, gesamt)`` wird vor jeder Datei aufgerufen (Fortschritt)."""
+              on_file=None, namer: Namer | None = None, ignore: frozenset[Path] = frozenset()) -> InboxResult:
+    """``on_file(rel, nummer, gesamt)`` wird vor jeder Datei aufgerufen (Fortschritt).
+
+    ``ignore``: Dateien, die übersprungen werden (im Beobachten-Modus: schon fehlgeschlagene).
+    """
     inbox, output, originals = ensure_folders(base)
     result = InboxResult()
-    files = inbox_files(base)
+    files = [f for f in inbox_files(base) if f not in ignore]
 
     for index, src in enumerate(files, 1):
         rel = src.relative_to(inbox)
@@ -73,6 +91,26 @@ def run_inbox(base: Path, matcher: Matcher, text: bool = True, ocr: str = "auto"
 
     _remove_empty_dirs(inbox)
     return result
+
+
+def bundle_text(reports: list[Report]) -> str:
+    """Alle KI-Texte eines Durchlaufs in einem Text – zum Einfügen in einen KI-Chat."""
+    parts = []
+    for report in reports:
+        if report.text_output and report.text_output.exists():
+            name = report.output.name if report.output else report.text_output.name
+            parts.append(f"## {name}\n\n{report.text_output.read_text(encoding='utf-8').strip()}\n")
+    return "\n".join(parts)
+
+
+def write_bundle(base: Path, reports: list[Report]) -> Path | None:
+    """KI-Paket als Markdown-Datei in output/ (enthält nur Platzhalter, keine echten Daten)."""
+    text = bundle_text(reports)
+    if not text:
+        return None
+    path, _ = _free_names(base / OUTPUT / f"KI-Paket_{datetime.now():%Y-%m-%d_%H-%M}.md", False)
+    path.write_text(f"# KI-Paket – {len(reports)} Dokument(e)\n\n{text}", encoding="utf-8")
+    return path
 
 
 def safe_relpath(rel: Path, matcher: Matcher, namer: Namer | None, suffix: str) -> Path:

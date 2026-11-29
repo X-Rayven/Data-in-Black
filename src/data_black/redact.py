@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -250,11 +251,14 @@ def ocr_layers(img: Image.Image, to_target: Callable[[Rect], Rect]) -> list[Text
     liefert die beste Lesereihenfolge und wird für den KI-Text verwendet.
     """
     sharp = img.filter(ImageFilter.UnsharpMask(radius=2, percent=150))
-    return [
-        ocr_text_layer(img, to_target),                    # normales Seitenlayout
-        ocr_text_layer(sharp, to_target, "--psm 11"),      # verstreuter Text
-        ocr_text_layer(sharp, to_target, "--psm 6"),       # ein Textblock
+    passes = [
+        (img, ""),               # normales Seitenlayout
+        (sharp, "--psm 11"),     # verstreuter Text
+        (sharp, "--psm 6"),      # ein Textblock
     ]
+    # Tesseract läuft als eigener Prozess – parallel fast dreimal so schnell.
+    with ThreadPoolExecutor(max_workers=len(passes)) as pool:
+        return list(pool.map(lambda job: ocr_text_layer(job[0], to_target, job[1]), passes))
 
 
 def _ocr_pdf_page(page: pymupdf.Page, dpi: int, clip: Rect | None = None) -> list[TextLayer]:
@@ -276,6 +280,9 @@ def _ocr_pdf_page(page: pymupdf.Page, dpi: int, clip: Rect | None = None) -> lis
 
 # Bilder ab diesem Anteil an der Seitenfläche werden auf digitalen Seiten per OCR gelesen.
 MIN_IMAGE_SHARE = 0.01
+# Mehr Bildbereiche (z. B. ein in Streifen gekachelter Scan) → ganze Seite lesen: schneller,
+# und kein Name wird an einer Streifengrenze zerschnitten.
+MAX_IMAGE_REGIONS = 4
 
 
 def ocr_regions(page: pymupdf.Page, layer: TextLayer, mode: str) -> list[Rect | None]:
@@ -291,7 +298,7 @@ def ocr_regions(page: pymupdf.Page, layer: TextLayer, mode: str) -> list[Rect | 
         return []
     text = layer.text.strip()
     if text:
-        unreadable = sum(1 for c in text if c == "�" or "" <= c <= "")
+        unreadable = sum(1 for c in text if c == "\ufffd" or "\ue000" <= c <= "\uf8ff")
         if unreadable / len(text) > 0.2:
             return [None]
     if len(text) < 20 and (page.get_images() or len(page.get_drawings()) >= 10):
@@ -304,6 +311,9 @@ def ocr_regions(page: pymupdf.Page, layer: TextLayer, mode: str) -> list[Rect | 
             regions.append(tuple(r))
     if regions and page.rotation:
         return [None]  # Bildausschnitte auf gedrehten Seiten: sicherheitshalber ganze Seite
+    covered = sum(abs(pymupdf.Rect(r)) for r in regions) / page_area
+    if len(regions) > MAX_IMAGE_REGIONS or covered > 0.5:
+        return [None]
     return regions
 
 
@@ -329,11 +339,14 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
     for page in doc:
         layers = [pdf_text_layer(page)]
         regions[page.number] = ocr_regions(page, layers[0], ocr)
+        image_texts: list[TextLayer] = []  # Text aus eingebetteten Bildern (für den KI-Text)
         for clip in regions[page.number]:
             found_layers = _ocr_pdf_page(page, dpi, clip)
             layers.extend(found_layers)
             if clip is None:  # Qualität nur bei ganzen Seiten bewerten, nicht bei Logos
                 _check_scan_quality(report, page.number + 1, found_layers[0])
+            else:
+                image_texts.append(found_layers[0])
         if regions[page.number]:
             report.ocr_pages.append(page.number + 1)
         rects: list[Rect] = []
@@ -345,10 +358,8 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
         for r in rects:
             page.add_redact_annot(r, fill=(0, 0, 0))
         kept[page.number] = _kept_chars(layers[0], rects)
-        text_layer = next((l for l in layers if l.text.strip()), layers[0])
         if text_out is not None:
-            page_texts.append(with_placeholders(
-                text_layer.text, matcher.find(text_layer.text, text_layer.ocr), namer))
+            page_texts.append(_page_text(layers, image_texts, matcher, namer))
         page.apply_redactions(
             images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
             graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,  # Tabellenlinien erhalten
@@ -367,6 +378,19 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
     if text_out is not None:
         text_out.write_text(_join_pages(page_texts), encoding="utf-8")
     return report
+
+
+def _page_text(layers: list[TextLayer], image_texts: list[TextLayer], matcher: Matcher,
+               namer: Namer | None) -> str:
+    """KI-Text einer Seite: Textebene (oder OCR bei Scans) plus Text aus eingebetteten Bildern."""
+    def placeholdered(layer: TextLayer) -> str:
+        return with_placeholders(layer.text, matcher.find(layer.text, layer.ocr), namer)
+
+    main = next((l for l in layers if l.text.strip()), layers[0])
+    parts = [placeholdered(main)]
+    if main is layers[0]:
+        parts += [f"[Bild]\n{placeholdered(l)}" for l in image_texts if l.text.strip()]
+    return "\n".join(parts)
 
 
 def _redact_toc(doc: pymupdf.Document, matcher: Matcher, report: Report, namer: Namer | None) -> None:
@@ -430,8 +454,7 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
     src = Image.open(path)
     if getattr(src, "n_frames", 1) > 1:
         raise RuntimeError("Mehrseitige Bilder werden nicht unterstützt – bitte vorher in PDF umwandeln")
-    img = ImageOps.exif_transpose(src)
-    img = img.convert("L" if img.mode in ("1", "L", "LA") else "RGB")
+    img = _flatten(ImageOps.exif_transpose(src))
 
     layers = ocr_layers(img, lambda box: box)
     _check_scan_quality(report, 1, layers[0])
@@ -484,6 +507,22 @@ def process(path: Path, matcher: Matcher, out: Path | None, text_out: Path | Non
     if suffix in IMAGE_SUFFIXES:
         return process_image(path, matcher, out, text_out, namer=namer)
     raise RuntimeError(f"Nicht unterstütztes Format: {suffix}")
+
+
+def _flatten(img: Image.Image) -> Image.Image:
+    """Bild für OCR und Ausgabe vorbereiten: Graustufen oder RGB, ohne Transparenz.
+
+    Transparente Bereiche würden sonst schwarz – Text darauf wäre unlesbar und
+    würde nicht gefunden (Screenshots, Exporte mit transparentem Hintergrund).
+    """
+    if img.mode in ("I", "I;16", "I;16B", "I;16L", "F"):  # 16-Bit-Scans
+        img = img.convert("I").point(lambda v: v / 256).convert("L")
+    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        background = Image.new("RGB", rgba.size, "white")
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        return background
+    return img.convert("L" if img.mode in ("1", "L") else "RGB")
 
 
 def output_suffix(path: Path) -> str:

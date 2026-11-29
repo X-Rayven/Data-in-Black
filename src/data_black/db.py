@@ -6,6 +6,7 @@ import csv
 import os
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,11 @@ CREATE TABLE IF NOT EXISTS placeholders (
     PRIMARY KEY (category, key),
     UNIQUE (category, number)
 );
+-- Einstellungen des Programmfensters (zuletzt gewählter Ordner, Fenstergröße, ...).
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -54,6 +60,14 @@ class Term:
 class Exception_:
     id: int
     value: str
+
+
+@dataclass(frozen=True)
+class Placeholder:
+    text: str       # "[NAME_1]"
+    category: str
+    number: int
+    value: str      # echter Wert für die Rückübersetzung
 
 
 def guess_kind(value: str) -> str:
@@ -113,6 +127,11 @@ class TermDB:
             cur = self.conn.execute("DELETE FROM terms WHERE id = ?", (term_id,))
         return cur.rowcount > 0
 
+    def find(self, value: str) -> list[Term]:
+        """Begriffe mit genau diesem Wert (Groß-/Kleinschreibung egal)."""
+        wanted = unicodedata.normalize("NFC", value.strip()).casefold()
+        return [t for t in self.all() if t.value.casefold() == wanted]
+
     def all(self) -> list[Term]:
         rows = self.conn.execute(
             "SELECT id, value, kind, category FROM terms ORDER BY category, value"
@@ -121,7 +140,8 @@ class TermDB:
 
     @staticmethod
     def _clean(value: str, kind: str, category: str) -> tuple[str, str, str]:
-        value = value.strip()
+        # NFC: "ü" als ein Zeichen – auch wenn der Begriff aus einem Mac-Dateinamen kopiert wurde.
+        value = unicodedata.normalize("NFC", value.strip())
         if not value:
             raise ValueError("Leerer Begriff")
         if kind == "auto":
@@ -135,7 +155,7 @@ class TermDB:
     # ------------------------------------------------------------------ Ausnahmen
 
     def add_exception(self, value: str) -> Exception_ | None:
-        value = " ".join(value.split())
+        value = unicodedata.normalize("NFC", " ".join(value.split()))
         if not value:
             raise ValueError("Leere Ausnahme")
         with self.conn:
@@ -209,19 +229,45 @@ class TermDB:
         return f"[{category}_{number}]"
 
     def placeholder_map(self) -> dict[str, str]:
-        rows = self.conn.execute("SELECT category, number, value FROM placeholders").fetchall()
-        return {f"[{c}_{n}]": v for c, n, v in rows}
+        return {p.text: p.value for p in self.placeholders()}
+
+    def placeholders(self) -> list[Placeholder]:
+        rows = self.conn.execute(
+            "SELECT category, number, value FROM placeholders ORDER BY category, number"
+        ).fetchall()
+        return [Placeholder(f"[{c}_{n}]", c, n, v) for c, n, v in rows]
+
+    def reset_placeholders(self) -> int:
+        """Zuordnung löschen – ältere KI-Antworten lassen sich danach nicht mehr zurückübersetzen."""
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM placeholders")
+        return cur.rowcount
+
+    # ------------------------------------------------------------------ Einstellungen
+
+    def setting(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
 
     def close(self) -> None:
         self.conn.close()
 
 
-_PLACEHOLDER = re.compile(r"\[([A-Z0-9_]+?)_(\d+)\]")
+# KI-Antworten verändern Platzhalter gern: [Name_1], [NAME 1], [ NAME_1 ], NAME_1.
+_PLACEHOLDER = re.compile(
+    r"\[\s*(?P<cat>[A-Za-zÄÖÜäöü][A-Za-zÄÖÜäöü0-9_]*?)[ _-](?P<num>\d+)\s*\]"
+    r"|(?<![\w\[])(?P<bcat>[A-ZÄÖÜ][A-ZÄÖÜ0-9_]*?)_(?P<bnum>\d+)(?![\w\]])"
+)
 
 
 def restore(text: str, mapping: dict[str, str]) -> tuple[str, int, list[str]]:
     """Platzhalter in einer KI-Antwort zurück in echte Werte übersetzen.
 
+    Toleriert Varianten wie [Name_1], [NAME 1] oder NAME_1 ohne Klammern.
     Gibt (Text, Anzahl ersetzt, unbekannte Platzhalter) zurück.
     """
     replaced = 0
@@ -229,10 +275,14 @@ def restore(text: str, mapping: dict[str, str]) -> tuple[str, int, list[str]]:
 
     def sub(m: re.Match) -> str:
         nonlocal replaced
-        if m.group() in mapping:
+        bracketed = m.group("cat") is not None
+        category = (m.group("cat") if bracketed else m.group("bcat")).upper()
+        key = f"[{category}_{m.group('num') if bracketed else m.group('bnum')}]"
+        if key in mapping:
             replaced += 1
-            return mapping[m.group()]
-        if m.group() not in unknown:
+            return mapping[key]
+        # Ohne Klammern könnte es normaler Text sein (z. B. "VAR_1") – dann nicht melden.
+        if bracketed and m.group() not in unknown:
             unknown.append(m.group())
         return m.group()
 

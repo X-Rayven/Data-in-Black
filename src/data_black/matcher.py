@@ -4,12 +4,14 @@ Zwei Modi:
   exakt – für digitale PDFs: Text steht exakt in der Datei.
   OCR   – für Scans/Fotos: typische OCR-Verwechslungen (rn statt m, l statt I, ...)
           und zusätzlich 1–2 falsche Zeichen pro Wort werden toleriert.
-Umlaut-Schreibweisen (ü/ue/u, ß/ss) werden in beiden Modi gleich behandelt.
+Umlaut-Schreibweisen (ü/ue/u, ß/ss) werden in beiden Modi gleich behandelt, ebenso
+Umlaute in zerlegter Form (NFD: "u" + Trema), wie macOS sie in Dateinamen speichert.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
@@ -77,6 +79,8 @@ def _alternatives(options: list[str]) -> str:
 # "Musterstraße", "Musterstrasse" und "Musterstr." – Behörden kürzen ständig ab.
 _STREET_SUFFIX = re.compile(r"(?:stra(?:ß|ss)e|str\.)$", re.IGNORECASE)
 _STREET_PATTERN = r"(?:stra(?:ß|ss)e|str\.?)"
+# Nach jedem Buchstaben dürfen kombinierende Zeichen folgen (NFD: "u" + "\u0308" statt "ü").
+_MARKS = r"\p{M}*"
 
 
 def _chars_pattern(token: str, ocr: bool) -> str:
@@ -93,11 +97,15 @@ def _chars_pattern(token: str, ocr: bool) -> str:
             i += 1
         else:
             options = [token[i]]
+            # "é" auch als "e" + Akzent (NFD) bzw. ohne Akzent
+            base = unicodedata.normalize("NFD", token[i])[0]
+            if base != token[i]:
+                options.append(base)
             i += 1
         if ocr:
             for o in list(options):
                 options.extend(_LETTER_LOOKALIKES.get(o.lower(), ()))
-        parts.append(_alternatives(options) if len(options) > 1 else regex.escape(options[0]))
+        parts.append((_alternatives(options) if len(options) > 1 else regex.escape(options[0])) + _MARKS)
     return "".join(parts)
 
 
@@ -112,7 +120,7 @@ def _token_pattern(token: str, ocr: bool) -> str:
 
 
 _DATE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$")
-_MONTHS = ["jan(?:uar)?", "feb(?:ruar)?", "m(?:ä|ae|a)r(?:z)?", "apr(?:il)?", "mai", "jun(?:i)?",
+_MONTHS = ["jan(?:uar)?", "feb(?:ruar)?", r"m(?:ä|ae|a)\p{M}*r(?:z)?", "apr(?:il)?", "mai", "jun(?:i)?",
            "jul(?:i)?", "aug(?:ust)?", "sep(?:t(?:ember)?)?", "okt(?:ober)?", "nov(?:ember)?",
            "dez(?:ember)?"]
 
@@ -135,15 +143,21 @@ def _date_pattern(value: str) -> str | None:
     return "(?:" + "|".join(alternatives) + ")"
 
 
+def nfc(value: str) -> str:
+    """Einheitliche Schreibweise: "ü" als ein Zeichen, nicht "u" + Trema."""
+    return unicodedata.normalize("NFC", value)
+
+
 def compile_term(term: Term, ocr: bool = False) -> regex.Pattern:
     flags = regex.IGNORECASE | regex.ENHANCEMATCH
     if term.kind == "regex":
         return regex.compile(term.value, regex.IGNORECASE)
-    if term.kind == "number" and (date := _date_pattern(term.value)):
+    value = nfc(term.value)
+    if term.kind == "number" and (date := _date_pattern(value)):
         body = f"(?:{date}){{e<=1}}" if ocr else date
         return regex.compile(rf"(?<![0-9A-Za-z]){body}(?![0-9])", flags)
     if term.kind == "number":
-        chars = _SEPARATORS.sub("", term.value)
+        chars = _SEPARATORS.sub("", value)
         body = _NUMBER_SEP.join(
             f"[{regex.escape(_DIGIT_LOOKALIKES[c])}]" if c in _DIGIT_LOOKALIKES else regex.escape(c)
             for c in chars
@@ -153,7 +167,7 @@ def compile_term(term: Term, ocr: bool = False) -> regex.Pattern:
             body = f"(?:{body}){{e<={1 if digits < 16 else 2}}}"
         return regex.compile(rf"(?<![0-9A-Za-z]){body}(?![0-9A-Za-z])", flags)
     # Text: Wortgrenzen, beliebiger Leerraum (auch Zeilenumbruch) zwischen den Wörtern.
-    body = r"\s+".join(_token_pattern(tok, ocr) for tok in term.value.split())
+    body = r"\s+".join(_token_pattern(tok, ocr) for tok in value.split())
     return regex.compile(rf"(?<!\w){body}(?!\w)", flags)
 
 
@@ -218,7 +232,15 @@ class Matcher:
 
 
 def _exception_pattern(value: str) -> str:
-    body = r"\s+".join(regex.escape(tok) for tok in value.split())
+    # Bewusst exakt (keine Umlaut-Varianten, keine OCR-Toleranz): Eine zu großzügige
+    # Ausnahme würde echte Namen verschonen. Nur die NFD-Schreibweise wird toleriert.
+    def char(c: str) -> str:
+        decomposed = unicodedata.normalize("NFD", c)
+        if decomposed == c:
+            return regex.escape(c)
+        return f"(?:{regex.escape(c)}|{regex.escape(decomposed)})"
+
+    body = r"\s+".join("".join(char(c) for c in tok) for tok in nfc(value).split())
     return rf"(?<!\w){body}(?!\w)"
 
 
@@ -227,19 +249,26 @@ def _normalize(value: str) -> str:
 
 
 def merge(matches: list[Match]) -> list[Match]:
-    """Überlappende Treffer zusammenfassen; die Kategorie des längsten Treffers gewinnt."""
-    merged: list[tuple[Match, int]] = []  # (Treffer, Länge des bestimmenden Treffers)
+    """Überlappende Treffer zusammenfassen; die Kategorie des längsten Treffers gewinnt.
+
+    Bei gleicher Länge gewinnt ein Datenbank-Begriff vor einem Muster – so bekommt ein
+    Wert immer denselben Platzhalter, egal ob ihn zusätzlich ein Muster findet.
+    """
+    def rank(m: Match) -> tuple[int, bool]:
+        return m.end - m.start, m.source.startswith("begriff:")
+
+    merged: list[tuple[Match, tuple[int, bool]]] = []  # (Treffer, Rang des bestimmenden Treffers)
     for m in sorted(matches, key=lambda m: (m.start, -(m.end - m.start))):
         if merged and m.start < merged[-1][0].end:
-            prev, prev_len = merged[-1]
-            lead = m if (m.end - m.start) > prev_len else prev
+            prev, prev_rank = merged[-1]
+            lead = m if rank(m) > prev_rank else prev
             merged[-1] = (
                 Match(prev.start, max(prev.end, m.end), lead.category, lead.source, lead.key,
                       lead.canonical),
-                max(prev_len, m.end - m.start),
+                max(prev_rank, rank(m)),
             )
         else:
-            merged.append((m, m.end - m.start))
+            merged.append((m, rank(m)))
     return [m for m, _ in merged]
 
 

@@ -4,7 +4,7 @@
 
 Ergebnis:
     examples/vorher/              erfundene Originale
-    examples/nachher/             geschwärzte Dateien + KI-Texte
+    examples/nachher/             geschwärzte Dateien + KI-Texte + KI-Paket.md
     examples/beispiel-begriffe.csv  die verwendeten Begriffe (zum Ausprobieren importierbar)
     assets/vorher-nachher-*.png   Vergleichsbilder für die README
 """
@@ -20,7 +20,7 @@ import pymupdf
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from data_black.db import TermDB
-from data_black.inbox import run_inbox
+from data_black.inbox import bundle_text, run_inbox
 from data_black.matcher import build_matcher
 
 HERE = Path(__file__).parent
@@ -48,7 +48,9 @@ def lohnsteuerbescheinigung(path: Path) -> None:
     line("Anschrift:                Musterstr. 12, 12345 Musterstadt")
     line("Geburtsdatum:          14. März 1985")
     line(f"Identifikationsnr.:    {STEUER_ID}")
-    line("Personalnummer:       PN-0815-4711", gap=28)
+    line("Personalnummer:       PN-0815-4711")
+    # Steht nicht in den Beispiel-Begriffen – wird über die Beschriftung erkannt (Kontext-Muster).
+    line("Versichertennummer:  A123456780", gap=28)
 
     rows = [("3.", "Bruttoarbeitslohn", "52.400,00"), ("4.", "Einbehaltene Lohnsteuer", "8.215,00"),
             ("5.", "Solidaritätszuschlag", "0,00"), ("6.", "Kirchensteuer", "657,20"),
@@ -169,6 +171,8 @@ def main() -> None:
             raise SystemExit(f"✗ {rel}: {reason}")
         for f in (base / "output").iterdir():
             shutil.copy(f, after / f.name)
+        (after / "KI-Paket.md").write_text(
+            f"# KI-Paket – {len(result.done)} Dokument(e)\n\n{bundle_text(result.done)}", encoding="utf-8")
 
     ASSETS.mkdir(exist_ok=True)
     comparison(lohn, after / "Lohnsteuerbescheinigung_[NAME_1]_2025.pdf",

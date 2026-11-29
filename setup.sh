@@ -1,7 +1,18 @@
 #!/bin/zsh
-# Einmalige Einrichtung auf macOS: Tesseract (OCR, inkl. Deutsch) + Python-Umgebung.
+# Einmalige Einrichtung auf macOS: Tesseract (OCR, inkl. Deutsch) + Python-Umgebung + Mac-App.
+# Kann jederzeit erneut ausgeführt werden (z. B. nach einem Update).
 set -e
 cd "$(dirname "$0")"
+
+if ! command -v brew >/dev/null; then
+  echo "Homebrew fehlt. Bitte zuerst installieren: https://brew.sh – dann ./setup.sh erneut starten."
+  exit 1
+fi
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+  echo "Python 3.10 oder neuer wird benötigt (gefunden: $(python3 --version 2>&1))."
+  echo "Installieren z. B. mit: brew install python"
+  exit 1
+fi
 
 if ! command -v tesseract >/dev/null; then
   brew install tesseract

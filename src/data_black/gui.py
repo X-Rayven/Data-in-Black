@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
 from .db import DEFAULT_DB, Term, TermDB, restore
-from .inbox import INBOX, OUTPUT, ORIGINALS, ensure_folders, inbox_files, run_inbox
+from .inbox import INBOX, OUTPUT, ORIGINALS, bundle_text, ensure_folders, inbox_files, run_inbox, snapshot
 from .matcher import Matcher, build_matcher, local_namer, with_placeholders
 from .patterns import PATTERNS_BY_NAME
 from .redact import SUPPORTED_SUFFIXES
@@ -40,7 +40,13 @@ def split_entries(raw: str) -> list[str]:
 
 
 def split_name_parts(name: str) -> tuple[list[str], list[str]]:
-    """'Dr. Erika von Mustermann' → (['Erika', 'Mustermann'], ['Dr', 'von'])."""
+    """'Dr. Erika von Mustermann' → (['Erika', 'Mustermann'], ['Dr', 'von']).
+
+    Nur Namen aus Buchstaben werden aufgeteilt – eine IBAN oder Kundennummer in der
+    Kategorie NAME zerfiele sonst in Ziffernblöcke, die dann auch Beträge treffen.
+    """
+    if any(c.isdigit() for c in name):
+        return [], []
     tokens = [t.strip(".,") for t in name.split()]
     tokens = [t for t in tokens if t]
     if len(tokens) < 2:
@@ -53,6 +59,22 @@ def split_name_parts(name: str) -> tuple[list[str], list[str]]:
 def open_path(path: Path) -> None:
     opener = "open" if sys.platform == "darwin" else "xdg-open"
     subprocess.Popen([opener, str(path)])
+
+
+def reveal_path(path: Path) -> None:
+    """Datei im Finder markieren (andere Systeme: Ordner öffnen)."""
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(path)])
+    else:
+        open_path(path.parent)
+
+
+def display_path(path: Path) -> str:
+    """Pfad mit ~ statt Benutzerordner – kürzer und ohne den Benutzernamen."""
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
 
 
 def _scrolled_text(parent, **kw) -> tk.Text:
@@ -125,11 +147,19 @@ class App:
         self.root = root
         self.db_path = Path(db_path)
         self.db = TermDB(db_path)
-        self.base = Path(base or Path.cwd())
+        # Ordner: ausdrücklich angegeben > zuletzt gewählt > aktueller Ordner
+        saved = self.db.setting("ordner")
+        if base:
+            self.base = Path(base)
+            self.db.set_setting("ordner", str(self.base))
+        elif saved and Path(saved).is_dir():
+            self.base = Path(saved)
+        else:
+            self.base = Path.cwd()
         self._matcher: Matcher | None = None
 
         root.title("data-black")
-        root.geometry("920x700")
+        root.geometry(self.db.setting("fenster", "920x700"))
         root.minsize(700, 520)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(0, weight=1)
@@ -155,9 +185,20 @@ class App:
 
         root.protocol("WM_DELETE_WINDOW", self.quit)
         root.createcommand("tk::mac::Quit", self.quit)  # Cmd+Q
+        # Dateien aufs App-Symbol ziehen (oder „Öffnen mit …“) → in die Inbox kopieren
+        root.createcommand("::tk::mac::OpenDocument", self.open_documents)
         root.bind_all("<Command-w>", lambda _: self.quit())
+        for i, tab in enumerate(self.notebook.tabs()):  # Cmd+1 … Cmd+5 wechselt den Reiter
+            root.bind_all(f"<Command-Key-{i + 1}>", lambda _, t=tab: self.notebook.select(t))
+        root.bind_all("<Command-f>", lambda _: self.terms.focus_search())
         self.data_changed()
         self.terms.input.focus_set()
+
+    def open_documents(self, *paths: str) -> None:
+        files = [Path(p) for p in paths if Path(p).is_file()]
+        if files:
+            self.notebook.select(self.redact)
+            self.redact.copy_to_inbox(files)
 
     def matcher(self) -> Matcher:
         if self._matcher is None:
@@ -193,6 +234,7 @@ class App:
             self.notebook.select(self.terms)
             self.terms.input.focus_set()
             return
+        self.db.set_setting("fenster", self.root.geometry())
         self.db.close()
         self.root.destroy()
 
@@ -240,13 +282,14 @@ class TermsTab(ttk.Frame):
         ttk.Label(search, text="Suchen:").pack(side="left")
         self.filter = tk.StringVar()
         self.filter.trace_add("write", lambda *_: self.refresh())
-        ttk.Entry(search, textvariable=self.filter).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.search = ttk.Entry(search, textvariable=self.filter)
+        self.search.pack(side="left", fill="x", expand=True, padx=(4, 0))
 
         self.tree = ttk.Treeview(listing, columns=("category", "kind", "value"), show="headings")
-        for col, title, width, stretch in (("category", "Kategorie", 130, False),
-                                           ("kind", "Art", 100, False),
-                                           ("value", "Begriff", 400, True)):
-            self.tree.heading(col, text=title)
+        self._sort = ("category", False)  # Spalte, absteigend
+        self._titles = {"category": "Kategorie", "kind": "Art", "value": "Begriff"}
+        for col, width, stretch in (("category", 130, False), ("kind", 100, False), ("value", 400, True)):
+            self.tree.heading(col, text=self._titles[col], command=lambda c=col: self.sort_by(c))
             self.tree.column(col, width=width, stretch=stretch)
         self.tree.grid(row=1, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(listing, orient="vertical", command=self.tree.yview)
@@ -279,6 +322,15 @@ class TermsTab(ttk.Frame):
     def _move_focus(self, widget) -> str:
         widget.focus_set()
         return "break"
+
+    def focus_search(self) -> None:
+        self.app.notebook.select(self)
+        self.search.focus_set()
+
+    def sort_by(self, column: str) -> None:
+        current, descending = self._sort
+        self._sort = (column, not descending if column == current else False)
+        self.refresh()
 
     def _on_return(self, event) -> str | None:
         if event.state & 0x1:  # Shift gedrückt → normale neue Zeile
@@ -405,8 +457,15 @@ class TermsTab(ttk.Frame):
     def refresh(self, select: list[int] = ()) -> None:
         terms = self.app.db.all()
         needle = self.filter.get().strip().lower()
+        column, descending = self._sort
+        key = {"category": lambda t: (t.category, t.value.casefold()),
+               "kind": lambda t: (KIND_LABELS[t.kind], t.value.casefold()),
+               "value": lambda t: t.value.casefold()}[column]
+        for col, title in self._titles.items():
+            arrow = (" ▼" if descending else " ▲") if col == column else ""
+            self.tree.heading(col, text=title + arrow)
         self.tree.delete(*self.tree.get_children())
-        for t in terms:
+        for t in sorted(terms, key=key, reverse=descending):
             if needle and needle not in f"{t.value} {t.category}".lower():
                 continue
             self.tree.insert("", "end", iid=str(t.id), values=(t.category, KIND_LABELS[t.kind], t.value))
@@ -611,6 +670,10 @@ class RedactTab(ttk.Frame):
         self.app = app
         self.running = False
         self._events: queue.Queue = queue.Queue()
+        self._done: list = []          # Berichte des letzten Durchlaufs (für „KI-Texte kopieren“)
+        self._failed: dict = {}        # Automatik: fehlgeschlagene Dateien nicht endlos wiederholen
+        self._previous: dict = {}      # Automatik: Stand beim letzten Blick (fertig kopiert?)
+        self._auto_run = False
         self.columnconfigure(0, weight=1)
         self.rowconfigure(5, weight=1)
 
@@ -633,8 +696,10 @@ class RedactTab(ttk.Frame):
         self.waiting.pack(side="left")
         self.start = ttk.Button(run, text="Jetzt schwärzen", command=self.run)
         self.start.pack(side="right")
-        self.with_text = tk.BooleanVar(value=True)
+        self.with_text = self._remembered("ki_text", True)
         ttk.Checkbutton(run, text="KI-Text (.txt) erzeugen", variable=self.with_text).pack(side="right", padx=12)
+        self.auto = self._remembered("automatisch", False)
+        ttk.Checkbutton(run, text="Automatisch", variable=self.auto).pack(side="right")
 
         self.progress = ttk.Progressbar(self, mode="determinate")
         self.progress.grid(row=3, column=0, sticky="ew", pady=(12, 2))
@@ -652,8 +717,14 @@ class RedactTab(ttk.Frame):
         self.results.bind("<<TreeviewSelect>>", lambda _: self._show_selected())
         self._paths: dict[str, Path] = {}
 
-        self.summary = ttk.Label(self, text="Doppelklick auf ein Ergebnis öffnet die Datei.", **HINT)
-        self.summary.grid(row=6, column=0, sticky="w", pady=(6, 0))
+        after = ttk.Frame(self)
+        after.grid(row=6, column=0, sticky="ew", pady=(6, 0))
+        self.summary = ttk.Label(after, text="Doppelklick auf ein Ergebnis öffnet die Datei.", **HINT)
+        self.summary.pack(side="left")
+        self.copy_texts = ttk.Button(after, text="KI-Texte kopieren", command=self.copy_ki_texts,
+                                     state="disabled")
+        self.copy_texts.pack(side="right")
+        ttk.Button(after, text="Im Finder zeigen", command=self.reveal_selected).pack(side="right", padx=6)
         self.detail = ttk.Label(self, text="", wraplength=820, justify="left")
         self.detail.grid(row=7, column=0, sticky="w", pady=(4, 0))
         self.refresh_waiting()
@@ -661,6 +732,12 @@ class RedactTab(ttk.Frame):
 
     def on_show(self) -> None:
         self.refresh_waiting()
+
+    def _remembered(self, key: str, default: bool) -> tk.BooleanVar:
+        """Häkchen, das sich über Programmstarts hinweg merkt."""
+        var = tk.BooleanVar(value=self.app.db.setting(key, "1" if default else "0") == "1")
+        var.trace_add("write", lambda *_: self.app.db.set_setting(key, "1" if var.get() else "0"))
+        return var
 
     def _open_folder(self, name: str) -> None:
         ensure_folders(self.app.base)
@@ -692,12 +769,12 @@ class RedactTab(ttk.Frame):
                                        title=f"Ordner für {INBOX}/, {OUTPUT}/, {ORIGINALS}/ wählen")
         if path:
             self.app.base = Path(path)
+            self.app.db.set_setting("ordner", path)
+            self._failed.clear()
             self.refresh_waiting()
 
     def refresh_waiting(self) -> None:
-        base = str(self.app.base)
-        home = str(Path.home())
-        self.where.configure(text=f"Ordner: {'~' + base[len(home):] if base.startswith(home) else base}")
+        self.where.configure(text=f"Ordner: {display_path(self.app.base)}")
         if self.running:
             return
         n = len(inbox_files(self.app.base)) if (self.app.base / INBOX).is_dir() else 0
@@ -705,18 +782,30 @@ class RedactTab(ttk.Frame):
         self.start.configure(state="normal" if n else "disabled")
 
     def _watch_inbox(self) -> None:
-        # Neue Dateien in der Inbox ohne Neustart anzeigen.
+        # Neue Dateien in der Inbox ohne Neustart anzeigen – und im Automatik-Modus schwärzen.
         self.refresh_waiting()
+        if self.auto.get() and not self.running:
+            current = snapshot(self.app.base)
+            self._failed = {f: sig for f, sig in self._failed.items() if current.get(f) == sig}
+            ready = {f: sig for f, sig in current.items() if f not in self._failed}
+            # Erst schwärzen, wenn sich seit dem letzten Blick nichts geändert hat (fertig kopiert).
+            if ready and ready == self._previous:
+                self.run(auto=True)
+                self._previous = {}
+            else:
+                self._previous = ready
         self.after(2000, self._watch_inbox)
 
-    def run(self) -> None:
+    def run(self, auto: bool = False) -> None:
         if self.running:
             return
         try:
             matcher = self.app.matcher()
         except ValueError as exc:
-            messagebox.showerror("Nichts zu tun", str(exc), parent=self)
+            if not auto:
+                messagebox.showerror("Nichts zu tun", str(exc), parent=self)
             return
+        self._auto_run = auto
         self.running = True
         self.start.configure(state="disabled")
         self.results.delete(*self.results.get_children())
@@ -724,15 +813,19 @@ class RedactTab(ttk.Frame):
         self.detail.configure(text="")
         self.progress.configure(value=0, maximum=max(1, len(inbox_files(self.app.base))))
         self.summary.configure(text="")
-        args = (self.app.base, matcher, self.app.db_path, self.with_text.get())
+        self.copy_texts.configure(state="disabled")
+        # Automatik: schon fehlgeschlagene Dateien überspringen; von Hand: alles neu versuchen.
+        ignore = frozenset(self._failed) if auto else frozenset()
+        args = (self.app.base, matcher, self.app.db_path, self.with_text.get(), ignore)
         threading.Thread(target=self._work, args=args, daemon=True).start()
         self.after(100, self._poll)
 
-    def _work(self, base: Path, matcher: Matcher, db_path: Path, with_text: bool) -> None:
+    def _work(self, base: Path, matcher: Matcher, db_path: Path, with_text: bool,
+              ignore: frozenset) -> None:
         # Läuft im Hintergrund – SQLite braucht dort eine eigene Verbindung.
         db = TermDB(db_path)
         try:
-            result = run_inbox(base, matcher, text=with_text, namer=db.placeholder,
+            result = run_inbox(base, matcher, text=with_text, namer=db.placeholder, ignore=ignore,
                                on_file=lambda rel, i, n: self._events.put(("file", rel, i, n)))
             self._events.put(("done", result))
         except Exception as exc:  # pragma: no cover - unerwartete Fehler sichtbar machen
@@ -770,6 +863,14 @@ class RedactTab(ttk.Frame):
 
     def show_result(self, result) -> None:
         base = self.app.base
+        # Fehlgeschlagene/nicht unterstützte Dateien merken, damit die Automatik sie nicht endlos wiederholt.
+        current = snapshot(base)
+        for rel in [rel for rel, _ in result.failed] + list(result.skipped):
+            if (path := base / INBOX / rel) in current:
+                self._failed[path] = current[path]
+        self._done = list(result.done)
+        if any(r.text_output for r in self._done):
+            self.copy_texts.configure(state="normal")
         for report in result.done:
             counts = ", ".join(f"{n}× {c}" for c, n in sorted(report.counts().items())) or "keine Treffer"
             status, info = ("⚠", f"{counts} – " + " · ".join(report.warnings)) if report.warnings \
@@ -786,7 +887,7 @@ class RedactTab(ttk.Frame):
         if result.failed:
             parts.append(f"{len(result.failed)} fehlgeschlagen")
         self.summary.configure(text=", ".join(parts) + ". Doppelklick öffnet die Datei.")
-        self.app.say(", ".join(parts) + ".")
+        self.app.say(("Automatisch: " if self._auto_run else "") + ", ".join(parts) + ".")
 
     def _row(self, status: str, rel: Path, info: str, path: Path | None) -> None:
         iid = self.results.insert("", "end", values=(status, str(rel), info))
@@ -805,6 +906,24 @@ class RedactTab(ttk.Frame):
             if path and path.exists():
                 open_path(path)
 
+    def reveal_selected(self) -> None:
+        paths = [self._paths.get(iid) for iid in self.results.selection()]
+        paths = [p for p in paths if p and p.exists()]
+        if not paths:
+            self.app.say("Erst ein Ergebnis in der Liste auswählen.")
+        for path in paths:
+            reveal_path(path)
+
+    def copy_ki_texts(self) -> None:
+        """Alle KI-Texte des letzten Durchlaufs in die Zwischenablage – zum Einfügen in den KI-Chat."""
+        text = bundle_text(self._done)
+        if not text:
+            self.app.say("Keine KI-Texte vorhanden.")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.app.say(f"KI-Texte von {len(self._done)} Datei(en) kopiert – nur Platzhalter, keine echten Daten.")
+
 
 # =========================================================================== Rückübersetzen
 
@@ -813,12 +932,13 @@ class RestoreTab(ttk.Frame):
         super().__init__(app.notebook, padding=10)
         self.app = app
         self._pending = None
-        self.columnconfigure(0, weight=1)
+        self.columnconfigure(0, weight=5)
+        self.columnconfigure(1, weight=4)
         self.rowconfigure(1, weight=1)
         self.rowconfigure(4, weight=1)
 
-        ttk.Label(self, text="Antwort der KI hier einfügen – Platzhalter wie [NAME_1] werden durch "
-                             "die echten Werte ersetzt:").grid(row=0, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(self, text="Antwort der KI hier einfügen – [NAME_1] usw. werden ersetzt:").grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
         self.input = _scrolled_text(self, height=8)
         self.input.frame.grid(row=1, column=0, sticky="nsew")
         self.input.bind("<KeyRelease>", lambda _: self._schedule())
@@ -835,8 +955,55 @@ class RestoreTab(ttk.Frame):
         ttk.Button(buttons, text="Leeren", command=self.clear).pack(side="left")
         ttk.Button(buttons, text="Ergebnis kopieren", command=self.copy).pack(side="right")
 
+        # Rechts: welche Platzhalter gibt es und wofür stehen sie?
+        mapping = ttk.LabelFrame(self, text="Zuordnung", padding=8)
+        mapping.grid(row=0, column=1, rowspan=6, sticky="nsew", padx=(12, 0))
+        mapping.columnconfigure(0, weight=1)
+        mapping.rowconfigure(1, weight=1)
+        search = ttk.Frame(mapping)
+        search.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        ttk.Label(search, text="Suchen:").pack(side="left")
+        self.filter = tk.StringVar()
+        self.filter.trace_add("write", lambda *_: self.refresh_mapping())
+        ttk.Entry(search, textvariable=self.filter).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.mapping = ttk.Treeview(mapping, columns=("placeholder", "value"), show="headings")
+        self.mapping.heading("placeholder", text="Platzhalter")
+        self.mapping.heading("value", text="Echter Wert")
+        self.mapping.column("placeholder", width=190, stretch=False)
+        self.mapping.column("value", width=190)
+        self.mapping.grid(row=1, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(mapping, orient="vertical", command=self.mapping.yview)
+        bar.grid(row=1, column=1, sticky="ns")
+        self.mapping.configure(yscrollcommand=bar.set)
+        ttk.Button(mapping, text="Zuordnung zurücksetzen …", command=self.reset_mapping).grid(
+            row=2, column=0, columnspan=2, sticky="e", pady=(8, 0))
+
     def on_show(self) -> None:
+        self.refresh_mapping()
         self.input.focus_set()
+
+    def refresh_mapping(self) -> None:
+        needle = self.filter.get().strip().casefold()
+        self.mapping.delete(*self.mapping.get_children())
+        for p in self.app.db.placeholders():
+            if needle and needle not in p.text.casefold() and needle not in p.value.casefold():
+                continue
+            self.mapping.insert("", "end", values=(p.text, p.value))
+
+    def reset_mapping(self) -> None:
+        count = len(self.app.db.placeholders())
+        if not count:
+            self.app.say("Es gibt noch keine Zuordnung.")
+            return
+        if not messagebox.askyesno(
+                "Zuordnung zurücksetzen?",
+                f"{count} Zuordnungen löschen?\n\nDie Nummerierung beginnt danach wieder bei 1. "
+                "Ältere KI-Antworten lassen sich dann nicht mehr zurückübersetzen.", parent=self):
+            return
+        self.app.db.reset_placeholders()
+        self.refresh_mapping()
+        self.update_output()
+        self.app.say(f"{count} Zuordnungen gelöscht.")
 
     def _schedule(self) -> None:
         if self._pending:

@@ -1,19 +1,25 @@
-"""Kommandozeile: Begriffe verwalten, Dokumente prüfen und schwärzen."""
+"""Kommandozeile: Begriffe verwalten, Dokumente prüfen und schwärzen.
+
+Exit-Codes: 0 = alles gut, 1 = Fehler (z. B. Datei fehlt), 2 = Schwärzen fehlgeschlagen
+(Ausgabe verworfen), 3 = ``scan`` hat private Daten gefunden.
+"""
 
 from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
 from .db import DEFAULT_DB, KINDS, TermDB, restore
-from .inbox import INBOX, OUTPUT, ORIGINALS, run_inbox
+from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, write_bundle
 from .matcher import build_matcher
 from .patterns import PATTERNS
 from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
 
 SUFFIX = "_geschwaerzt"
+FOUND = 3
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,70 +30,84 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         return args.func(args) or 0
-    except (RuntimeError, ValueError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         print(f"Fehler: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("\nAbgebrochen.", file=sys.stderr)
+        return 130
+
+
+def _dpi(value: str) -> int:
+    dpi = int(value)
+    if not 72 <= dpi <= 1200:
+        raise argparse.ArgumentTypeError("DPI muss zwischen 72 und 1200 liegen")
+    return dpi
 
 
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="data-black",
-        description="Schwärzt private Daten in PDFs und Bildern anhand deiner Begriffs-Datenbank.",
+        description="Schwärzt private Daten in PDFs und Bildern anhand deiner Begriffs-Datenbank – lokal.",
+        epilog="Hilfe zu einem Befehl: data-black BEFEHL --help",
     )
-    p.add_argument("--db", type=Path, default=DEFAULT_DB, help=f"Datenbank (Standard: {DEFAULT_DB})")
+    shown = f"~/{DEFAULT_DB.relative_to(Path.home())}" if DEFAULT_DB.is_relative_to(Path.home()) else DEFAULT_DB
+    p.add_argument("--db", type=Path, default=DEFAULT_DB, help=f"Datenbank (Standard: {shown})")
     p.add_argument("--version", action="version", version=f"data-black {__version__}")
     sub = p.add_subparsers(metavar="BEFEHL")
 
-    a = sub.add_parser("add", help="Begriff hinzufügen (Name, IBAN, Adresse, Kundennummer, ...)")
-    a.add_argument("value", nargs="+", help="Ein oder mehrere Begriffe")
-    a.add_argument("-k", "--kategorie", default="PRIVAT", help="z. B. NAME, ADRESSE, KONTO (Platzhalter im Text)")
+    # ------------------------------------------------------------------ Begriffe
+    a = sub.add_parser("add", help="Begriffe hinzufügen (Name, Adresse, IBAN, Kundennummer, …)")
+    a.add_argument("value", nargs="+", help="Ein oder mehrere Begriffe (je in Anführungszeichen)")
+    a.add_argument("-k", "--kategorie", default="PRIVAT",
+                   help="z. B. NAME, ADRESSE, KONTO – wird zum Platzhalter im KI-Text (Standard: PRIVAT)")
     a.add_argument("--art", choices=("auto",) + KINDS, default="auto",
                    help="text = Wörter, number = Zahlenfolge mit beliebigen Trennzeichen, regex = eigenes Muster")
     a.set_defaults(func=cmd_add)
 
-    l = sub.add_parser("list", help="Alle Begriffe anzeigen")
+    l = sub.add_parser("list", help="Begriffe anzeigen")
+    l.add_argument("-k", "--kategorie", help="Nur diese Kategorie")
+    l.add_argument("-s", "--suche", help="Nur Begriffe, die diesen Text enthalten")
     l.set_defaults(func=cmd_list)
 
-    r = sub.add_parser("remove", help="Begriffe per ID löschen")
-    r.add_argument("ids", nargs="+", type=int)
+    r = sub.add_parser("remove", help="Begriffe löschen – per ID (siehe list) oder Wert")
+    r.add_argument("items", nargs="+", metavar="ID_ODER_WERT",
+                   help="ID aus „list“ oder der Begriff selbst (Groß-/Kleinschreibung egal)")
     r.set_defaults(func=cmd_remove)
 
-    i = sub.add_parser("import", help="Begriffe aus Datei importieren (eine Zeile pro Begriff oder CSV: begriff;kategorie;art)")
-    i.add_argument("file", type=Path)
+    i = sub.add_parser("import", help="Begriffe/Ausnahmen aus Datei importieren (begriff;kategorie;art)")
+    i.add_argument("file", type=Path, help="CSV oder Textdatei: eine Zeile pro Begriff, optional ;kategorie;art")
     i.add_argument("-k", "--kategorie", default="PRIVAT", help="Kategorie, wenn die Datei keine angibt")
     i.set_defaults(func=cmd_import)
 
     e = sub.add_parser("export", help="Begriffe und Ausnahmen als CSV sichern (wieder einlesbar mit import)")
-    e.add_argument("file", type=Path)
+    e.add_argument("file", type=Path, help="Zieldatei, z. B. sicherung.csv")
     e.set_defaults(func=cmd_export)
 
     au = sub.add_parser("ausnahme", help="Ausnahmen: Wörter, die nie geschwärzt werden")
     au_sub = au.add_subparsers(metavar="AKTION", required=True)
     aa = au_sub.add_parser("add", help="Ausnahme hinzufügen")
-    aa.add_argument("value", nargs="+")
+    aa.add_argument("value", nargs="+", help="Ein oder mehrere Ausnahmen (je in Anführungszeichen)")
     aa.set_defaults(func=cmd_exception_add)
     al = au_sub.add_parser("list", help="Ausnahmen anzeigen")
     al.set_defaults(func=cmd_exception_list)
-    ar = au_sub.add_parser("remove", help="Ausnahmen per ID löschen")
-    ar.add_argument("ids", nargs="+", type=int)
+    ar = au_sub.add_parser("remove", help="Ausnahmen löschen – per ID oder Wert")
+    ar.add_argument("items", nargs="+", metavar="ID_ODER_WERT", help="ID aus „ausnahme list“ oder der Wert")
     ar.set_defaults(func=cmd_exception_remove)
-
-    rs = sub.add_parser("restore", help="Platzhalter in einer KI-Antwort zurück in echte Werte übersetzen")
-    rs.add_argument("file", nargs="?", type=Path, help="Textdatei (ohne Angabe: von der Eingabe lesen)")
-    rs.set_defaults(func=cmd_restore)
 
     m = sub.add_parser("patterns", help="Eingebaute Erkennungsmuster anzeigen")
     m.set_defaults(func=cmd_patterns)
 
-    g = sub.add_parser("gui", help="Programmfenster öffnen")
-    g.add_argument("ordner", nargs="?", type=Path, default=Path.cwd(),
-                   help=f"Ordner mit {INBOX}/, {OUTPUT}/ und {ORIGINALS}/ (Standard: aktueller Ordner)")
-    g.set_defaults(func=cmd_gui)
-
+    # ------------------------------------------------------------------ Dokumente
     ib = sub.add_parser("inbox", help=f"Alles aus {INBOX}/ schwärzen → {OUTPUT}/, Originale → {ORIGINALS}/")
     ib.add_argument("ordner", nargs="?", type=Path, default=Path.cwd(),
-                    help=f"Ordner, der {INBOX}/, {OUTPUT}/ und {ORIGINALS}/ enthält (Standard: aktueller Ordner)")
+                    help=f"Ordner mit {INBOX}/, {OUTPUT}/ und {ORIGINALS}/ (Standard: aktueller Ordner)")
     ib.add_argument("--ohne-text", action="store_true", help="Keine .txt-Datei für die KI erzeugen")
+    ib.add_argument("--paket", action="store_true",
+                    help="Zusätzlich alle KI-Texte in einer Datei output/KI-Paket_….md bündeln")
+    ib.add_argument("--beobachten", action="store_true",
+                    help="Weiterlaufen und neue Dateien automatisch schwärzen (Ende mit Ctrl+C)")
+    ib.add_argument("--intervall", type=int, default=5, help="Sekunden zwischen zwei Blicken in die Inbox")
     _add_doc_options(ib)
     ib.set_defaults(func=cmd_inbox)
 
@@ -96,13 +116,31 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_doc_options(sc)
     sc.set_defaults(func=cmd_scan)
 
-    rd = sub.add_parser("redact", help="Einzelne Dokumente schwärzen")
+    rd = sub.add_parser("redact", help="Einzelne Dokumente schwärzen (Ergebnis daneben als …_geschwaerzt)")
     rd.add_argument("inputs", nargs="+", type=Path, help="PDFs, Bilder oder Ordner")
     rd.add_argument("-o", "--out", type=Path, help="Zielordner (Standard: neben der Originaldatei)")
     rd.add_argument("--text", action="store_true",
                     help="Zusätzlich .txt mit Platzhaltern wie [NAME_1] für die KI erzeugen")
     _add_doc_options(rd)
     rd.set_defaults(func=cmd_redact)
+
+    # ------------------------------------------------------------------ KI-Antworten
+    rs = sub.add_parser("restore", help="Platzhalter in einer KI-Antwort zurück in echte Werte übersetzen")
+    rs.add_argument("file", nargs="?", type=Path, help="Textdatei (ohne Angabe: von der Eingabe lesen)")
+    rs.add_argument("-o", "--out", type=Path, help="Ergebnis in diese Datei schreiben statt anzeigen")
+    rs.set_defaults(func=cmd_restore)
+
+    ph = sub.add_parser("platzhalter", help="Zuordnung Platzhalter → echter Wert anzeigen oder zurücksetzen")
+    ph.add_argument("-s", "--suche", help="Nur Einträge, die diesen Text enthalten")
+    ph.add_argument("--zuruecksetzen", action="store_true",
+                    help="Zuordnung löschen (ältere KI-Antworten sind danach nicht mehr rückübersetzbar)")
+    ph.add_argument("--ja", action="store_true", help="Ohne Rückfrage zurücksetzen")
+    ph.set_defaults(func=cmd_placeholders)
+
+    g = sub.add_parser("gui", help="Programmfenster öffnen")
+    g.add_argument("ordner", nargs="?", type=Path,
+                   help=f"Ordner mit {INBOX}/, {OUTPUT}/, {ORIGINALS}/ (Standard: zuletzt gewählter Ordner)")
+    g.set_defaults(func=cmd_gui)
     return p
 
 
@@ -110,8 +148,8 @@ def _add_doc_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--muster", default="alle",
                    help="Eingebaute Muster: 'alle', 'keine' oder Liste, z. B. iban,email,steuer_id")
     p.add_argument("--ocr", choices=("auto", "always", "never"), default="auto",
-                   help="OCR für PDF-Seiten: auto = nur bei Scans ohne Textebene")
-    p.add_argument("--dpi", type=int, default=300, help="Auflösung für OCR von PDF-Seiten")
+                   help="OCR für PDF-Seiten: auto = Scans und Bilder auf Seiten, always = jede Seite, never = nie")
+    p.add_argument("--dpi", type=_dpi, default=300, help="Auflösung für OCR von PDF-Seiten (Standard: 300)")
 
 
 # --------------------------------------------------------------------------- Begriffe
@@ -128,21 +166,35 @@ def cmd_add(args) -> int:
 
 
 def cmd_list(args) -> int:
-    terms = TermDB(args.db).all()
+    db = TermDB(args.db)
+    terms = db.all()
+    if args.kategorie:
+        terms = [t for t in terms if t.category == args.kategorie.strip().upper()]
+    if args.suche:
+        terms = [t for t in terms if args.suche.casefold() in t.value.casefold()]
     if not terms:
-        print("Noch keine Begriffe. Hinzufügen mit: data-black add \"Max Mustermann\" -k NAME")
+        print("Keine passenden Begriffe." if (args.kategorie or args.suche)
+              else "Noch keine Begriffe. Hinzufügen mit: data-black add \"Erika Mustermann\" -k NAME")
         return 0
     width = max(len(str(t.id)) for t in terms)
     for t in terms:
-        print(f"[{t.id:>{width}}] {t.category:<12} {t.kind:<6} {t.value}")
-    print(f"\n{len(terms)} Begriffe in {args.db}")
+        print(f"[{t.id:>{width}}] {t.category:<14} {t.kind:<6} {t.value}")
+    print(f"\n{len(terms)} von {len(db.all())} Begriffen · Datenbank: {args.db}")
     return 0
 
 
 def cmd_remove(args) -> int:
     db = TermDB(args.db)
-    for term_id in args.ids:
-        print(f"- [{term_id}] gelöscht" if db.remove(term_id) else f"? [{term_id}] nicht gefunden")
+    for item in args.items:
+        if item.isdigit():
+            print(f"- [{item}] gelöscht" if db.remove(int(item)) else f"? [{item}] nicht gefunden")
+            continue
+        matches = db.find(item)
+        for t in matches:
+            db.remove(t.id)
+            print(f"- [{t.id}] {t.value} gelöscht")
+        if not matches:
+            print(f"? „{item}“ nicht gefunden")
     return 0
 
 
@@ -155,6 +207,7 @@ def cmd_import(args) -> int:
 def cmd_export(args) -> int:
     count = TermDB(args.db).export_csv(args.file)
     print(f"{count} Einträge gesichert in {args.file}")
+    print("Die Datei enthält deine privaten Daten – sicher aufbewahren, nicht an eine KI geben.")
     return 0
 
 
@@ -177,30 +230,69 @@ def cmd_exception_list(args) -> int:
 
 def cmd_exception_remove(args) -> int:
     db = TermDB(args.db)
-    for ex_id in args.ids:
-        print(f"- [{ex_id}] gelöscht" if db.remove_exception(ex_id) else f"? [{ex_id}] nicht gefunden")
+    for item in args.items:
+        if item.isdigit():
+            ok = db.remove_exception(int(item))
+            print(f"- [{item}] gelöscht" if ok else f"? [{item}] nicht gefunden")
+            continue
+        matches = [ex for ex in db.exceptions() if ex.value.casefold() == " ".join(item.split()).casefold()]
+        for ex in matches:
+            db.remove_exception(ex.id)
+            print(f"- [{ex.id}] {ex.value} gelöscht")
+        if not matches:
+            print(f"? „{item}“ nicht gefunden")
     return 0
 
+
+def cmd_patterns(args) -> int:
+    for p in PATTERNS:
+        print(f"{p.name:<19} [{p.category}]  {p.description}")
+    print("\nAuswahl beim Schwärzen: --muster alle | keine | name1,name2,…")
+    return 0
+
+
+# --------------------------------------------------------------------------- KI-Antworten
 
 def cmd_restore(args) -> int:
     text = args.file.read_text(encoding="utf-8") if args.file else sys.stdin.read()
     restored, replaced, unknown = restore(text, TermDB(args.db).placeholder_map())
-    print(restored, end="" if restored.endswith("\n") else "\n")
+    if args.out:
+        args.out.write_text(restored, encoding="utf-8")
+        print(f"{replaced} Platzhalter ersetzt → {args.out}", file=sys.stderr)
+    else:
+        print(restored, end="" if restored.endswith("\n") else "\n")
     if unknown:
         print(f"Unbekannte Platzhalter: {', '.join(unknown)}", file=sys.stderr)
+    return 0
+
+
+def cmd_placeholders(args) -> int:
+    db = TermDB(args.db)
+    if args.zuruecksetzen:
+        count = len(db.placeholders())
+        if not args.ja:
+            answer = input(f"{count} Zuordnungen löschen? Ältere KI-Antworten lassen sich danach "
+                           "nicht mehr zurückübersetzen. [j/N] ")
+            if answer.strip().lower() not in ("j", "ja", "y", "yes"):
+                print("Nichts geändert.")
+                return 0
+        print(f"{db.reset_placeholders()} Zuordnungen gelöscht.")
+        return 0
+    entries = db.placeholders()
+    if args.suche:
+        needle = args.suche.casefold()
+        entries = [e for e in entries if needle in e.text.casefold() or needle in e.value.casefold()]
+    for e in entries:
+        print(f"{e.text:<24} {e.value}")
+    if not entries:
+        print("Noch keine Platzhalter vergeben." if not args.suche else "Keine passenden Einträge.")
     return 0
 
 
 def cmd_gui(args) -> int:
     from .gui import main as gui_main
 
-    gui_main(args.db, args.ordner.resolve())
-    return 0
-
-
-def cmd_patterns(args) -> int:
-    for p in PATTERNS:
-        print(f"{p.name:<13} [{p.category}]  {p.description}")
+    gui_main(args.db, args.ordner.resolve() if args.ordner else None)
     return 0
 
 
@@ -223,16 +315,20 @@ def _collect(inputs: list[Path]) -> list[Path]:
 
 def cmd_scan(args) -> int:
     matcher = build_matcher(TermDB(args.db), args.muster)
+    found_any = False
     for path in _collect(args.inputs):
         report = process(path, matcher, None, None, ocr=args.ocr, dpi=args.dpi)
         print(f"\n{path}")
         if report.ocr_pages:
             print(f"  (OCR auf Seite {', '.join(map(str, report.ocr_pages))})")
         for f in report.findings:
-            print(f"  S.{f.page:<3} {f.category:<13} {f.value}")
+            print(f"  S.{f.page:<3} {f.category:<18} {f.value}")
+        for w in report.warnings:
+            print(f"  ⚠ {w}")
         if not report.findings:
             print("  keine Treffer")
-    return 0
+        found_any = found_any or bool(report.findings)
+    return FOUND if found_any else 0
 
 
 def cmd_redact(args) -> int:
@@ -250,11 +346,15 @@ def cmd_redact(args) -> int:
             report = process(path, matcher, out, text_out, ocr=args.ocr, dpi=args.dpi,
                              namer=db.placeholder)
         except Exception as exc:
+            _discard(out, text_out)
             print(f"✗ {path}: {exc}", file=sys.stderr)
             exit_code = 1
             continue
         _print_report(report)
         if not report.ok:
+            # Eine unvollständig geschwärzte Datei darf nicht liegen bleiben.
+            _discard(out, text_out)
+            print("    → Ausgabe verworfen.", file=sys.stderr)
             exit_code = 2
     return exit_code
 
@@ -263,9 +363,35 @@ def cmd_inbox(args) -> int:
     db = TermDB(args.db)
     matcher = build_matcher(db, args.muster)
     base = args.ordner.resolve()
+    if not args.beobachten:
+        return 2 if _inbox_once(args, db, matcher, base).failed else 0
+
+    print(f"Beobachte {base / INBOX} – neue Dateien werden automatisch geschwärzt. Ende mit Ctrl+C.")
+    failed: dict[Path, tuple[int, float]] = {}
+    previous: dict[Path, tuple[int, float]] = {}
+    while True:
+        current = snapshot(base)
+        # Fehlgeschlagene Dateien erst wieder versuchen, wenn sie sich geändert haben.
+        failed = {f: sig for f, sig in failed.items() if current.get(f) == sig}
+        ready = {f: sig for f, sig in current.items() if f not in failed}
+        # Nur Dateien verarbeiten, die seit dem letzten Blick unverändert sind (fertig kopiert).
+        if ready and all(previous.get(f) == sig for f, sig in ready.items()):
+            result = _inbox_once(args, db, matcher, base, ignore=frozenset(failed))
+            # Fehlgeschlagene und nicht unterstützte Dateien nur einmal melden.
+            for rel in [rel for rel, _ in result.failed] + result.skipped:
+                path = base / INBOX / rel
+                if path in current:
+                    failed[path] = current[path]
+            previous = {}
+        else:
+            previous = current
+        time.sleep(max(1, args.intervall))
+
+
+def _inbox_once(args, db: TermDB, matcher, base: Path, ignore: frozenset[Path] = frozenset()) -> InboxResult:
     result = run_inbox(base, matcher, text=not args.ohne_text, ocr=args.ocr, dpi=args.dpi,
                        on_file=lambda rel, i, n: print(f"… [{i}/{n}] {rel}", flush=True),
-                       namer=db.placeholder)
+                       namer=db.placeholder, ignore=ignore)
     for report in result.done:
         counts = ", ".join(f"{n}× {c}" for c, n in sorted(report.counts().items())) or "keine Treffer"
         print(f"✓ {report.path}: {counts}")
@@ -276,13 +402,22 @@ def cmd_inbox(args) -> int:
     for rel in result.skipped:
         print(f"– {rel}: Format nicht unterstützt – bleibt in {INBOX}/")
     if not (result.done or result.failed or result.skipped):
-        print(f"{INBOX}/ ist leer. Dateien hineinlegen: {base / INBOX}")
+        if not args.beobachten:
+            print(f"{INBOX}/ ist leer. Dateien hineinlegen: {base / INBOX}")
     else:
         checks = sum(1 for r in result.done if r.warnings)
         print(f"\n{len(result.done)} fertig → {base / OUTPUT}"
               + (f", davon {checks} bitte selbst ansehen (⚠)" if checks else "")
               + (f", {len(result.failed)} fehlgeschlagen" if result.failed else ""))
-    return 2 if result.failed else 0
+    if args.paket and result.done and (bundle := write_bundle(base, result.done)):
+        print(f"KI-Paket: {bundle}")
+    return result
+
+
+def _discard(*paths: Path | None) -> None:
+    for p in paths:
+        if p is not None:
+            p.unlink(missing_ok=True)
 
 
 def _print_report(report: Report) -> None:
@@ -296,12 +431,12 @@ def _print_report(report: Report) -> None:
     for w in report.warnings:
         print(f"    Hinweis: {w}")
     if report.residual:
-        print("    ⚠ ACHTUNG – nach dem Schwärzen noch gefunden (Datei NICHT weitergeben):")
+        print("    ⚠ ACHTUNG – nach dem Schwärzen noch gefunden:")
         for f in report.residual:
             print(f"      S.{f.page} {f.category}")
     if report.shifted:
         print(f"    ⚠ ACHTUNG – Text verrutscht auf Seite {', '.join(map(str, report.shifted))}"
-              " (PyMuPDF-Version prüfen, Datei NICHT verwenden)")
+              " (PyMuPDF-Version prüfen)")
 
 
 if __name__ == "__main__":

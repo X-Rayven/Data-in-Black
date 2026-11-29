@@ -909,3 +909,372 @@ def test_cli_version(capsys):
     with pytest.raises(SystemExit):
         main(["--version"])
     assert "data-black" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- Runde 3: Umlaute in NFD
+
+import unicodedata
+
+
+def _nfd(text: str) -> str:
+    return unicodedata.normalize("NFD", text)
+
+
+@pytest.mark.parametrize("text", ["Jürgen Müller", _nfd("Jürgen Müller"), "JUERGEN MUELLER", "Jurgen Muller"])
+def test_nfd_umlauts_are_found(text):
+    assert found(["Jürgen Müller"], f"Herr {text}, Musterstadt") == [text]
+
+
+def test_nfd_accents():
+    assert found(["René Dupré"], _nfd("Herr René Dupré")) == [_nfd("René Dupré")]
+
+
+def test_nfd_filename_from_macos_finder():
+    from data_black.redact import safe_filename
+
+    m = Matcher(terms(("Jürgen Müller", "NAME")))
+    assert safe_filename(_nfd("Bescheid_Jürgen_Müller_2025"), m) == "Bescheid_[NAME_1]_2025"
+
+
+def test_nfd_exceptions_stay_strict():
+    m = Matcher(terms(("Müller", "NAME")), exceptions=["Müller GmbH"])
+    for text in ("Müller GmbH", _nfd("Müller GmbH")):
+        assert m.find(text) == []
+    # Ausnahmen bleiben exakt: andere Schreibweise wird weiter geschwärzt
+    assert [x.text("Mueller GmbH") for x in m.find("Mueller GmbH")] == ["Mueller"]
+
+
+def test_terms_are_stored_in_nfc(tmp_path):
+    db = TermDB(tmp_path / "t.db")
+    term = db.add(_nfd("Jürgen Müller"), category="NAME")
+    assert term.value == "Jürgen Müller" and unicodedata.is_normalized("NFC", term.value)
+    assert db.add("Jürgen Müller", category="NAME") is None  # gleiche Schreibweise → schon vorhanden
+    assert db.add_exception(_nfd("Müller GmbH")).value == "Müller GmbH"
+
+
+# --------------------------------------------------------------------------- Runde 3: Bilder
+
+@needs_tesseract
+def test_transparent_png_is_readable(tmp_path):
+    img = Image.new("RGBA", (900, 160), (0, 0, 0, 0))
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 56)
+    except OSError:
+        font = ImageFont.load_default(size=56)
+    ImageDraw.Draw(img).text((30, 50), "Erika Mustermann", fill=(0, 0, 0, 255), font=font)
+    img.save(tmp_path / "transparent.png")
+    report = process(tmp_path / "transparent.png", NAME_MATCHER, tmp_path / "out.png", None)
+    assert [f.category for f in report.findings] == ["NAME"] and report.ok
+    out = Image.open(tmp_path / "out.png")
+    assert out.mode == "RGB" and out.getpixel((5, 5)) == (255, 255, 255)  # weißer statt schwarzer Hintergrund
+
+
+def test_tiled_scan_is_read_as_whole_page(tmp_path):
+    import io
+
+    from data_black.redact import ocr_regions, pdf_text_layer
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((40, 20), "Kopfzeile mit genügend digitalem Text für die Textebene", fontsize=9)
+    buf = io.BytesIO()
+    Image.new("L", (600, 60), 255).save(buf, "PNG")
+    for k in range(8):  # Scan in 8 Streifen
+        page.insert_image(pymupdf.Rect(0, 40 + k * 100, 595, 140 + k * 100), stream=buf.getvalue())
+    assert ocr_regions(page, pdf_text_layer(page), "auto") == [None]
+
+
+# --------------------------------------------------------------------------- Runde 3: Namensaufteilung
+
+def test_split_name_parts_ignores_numbers():
+    from data_black.gui import split_name_parts
+
+    assert split_name_parts("DE89 3704 0044 0532 0130 00") == ([], [])
+    assert split_name_parts("Erika Mustermann 2") == ([], [])
+    assert split_name_parts("Erika Mustermann") == (["Erika", "Mustermann"], [])
+
+
+def test_gui_iban_in_category_name_is_not_split(app):
+    t = app.terms
+    t.input.insert("1.0", "DE89 3704 0044 0532 0130 00")
+    t.category.set("NAME")
+    t.add()
+    assert [v for _, _, v in rows(t.tree)] == ["DE89 3704 0044 0532 0130 00"]
+
+
+# --------------------------------------------------------------------------- Runde 3: Rückübersetzung
+
+@pytest.mark.parametrize("text", ["[NAME_1]", "[Name_1]", "[name_1]", "[NAME 1]", "[NAME-1]", "[ NAME_1 ]", "NAME_1"])
+def test_restore_tolerates_ai_variants(text):
+    from data_black.db import restore
+
+    assert restore(f"Für {text}.", {"[NAME_1]": "Erika Mustermann"})[0] == "Für Erika Mustermann."
+
+
+def test_restore_multiword_categories_and_plain_text():
+    from data_black.db import restore
+
+    mapping = {"[SV_NUMMER_1]": "12 010185 M 123", "[STEUER_ID_2]": "86 095 742 719"}
+    text, n, unknown = restore("[SV_NUMMER_1], [steuer_id_2], VAR_1, [NAME_9]", mapping)
+    assert text == "12 010185 M 123, 86 095 742 719, VAR_1, [NAME_9]"
+    assert n == 2 and unknown == ["[NAME_9]"]
+
+
+# --------------------------------------------------------------------------- Runde 3: Kontext-Muster
+
+@pytest.mark.parametrize("text,category,value", [
+    ("Geburtsdatum: 14.03.1985", "GEBURTSDATUM", "14.03.1985"),
+    ("geb. am 3.7.1990 in Musterstadt", "GEBURTSDATUM", "3.7.1990"),
+    ("geboren 14. März 1985", "GEBURTSDATUM", "14. März 1985"),
+    ("Kundennummer: 4711-0815-42 gültig ab", "KUNDENNUMMER", "4711-0815-42"),
+    ("Kunden-Nr. AB 123456", "KUNDENNUMMER", "AB 123456"),
+    ("Kd.-Nr.: 98765 vom 01.02.2026", "KUNDENNUMMER", "98765"),
+    ("Versicherungsscheinnummer: VS-2025-004711.", "VERTRAGSNUMMER", "VS-2025-004711"),
+    ("Personalnummer\t4711", "PERSONALNUMMER", "4711"),
+    ("Versichertennummer: A123456780", "VERSICHERTENNUMMER", "A123456780"),
+    ("Depotnummer 987 654 321", "KONTONUMMER", "987 654 321"),
+    ("Mandatsreferenz: MR-2025-004711", "MANDATSREFERENZ", "MR-2025-004711"),
+    ("amtl. Kennzeichen: M-AB 1234", "KENNZEICHEN", "M-AB 1234"),
+])
+def test_context_patterns(text, category, value):
+    m = Matcher([], PATTERNS)
+    assert [(x.category, x.text(text)) for x in m.find(text)] == [(category, value)]
+
+
+@pytest.mark.parametrize("text", [
+    "Gebühren: 12.03.2025", "Kundennummer: siehe Anlage", "Nr. 1 der Liste",
+    "Personalnummer: bitte angeben", "Vertragsnummer: 12 (Seite 3)", "Kennzeichen der Lieferung: blau",
+])
+def test_context_patterns_no_false_positives(text):
+    assert Matcher([], PATTERNS).find(text) == []
+
+
+def test_term_wins_over_pattern_for_stable_placeholders():
+    m = Matcher(terms(("4711-0815-42", "KUNDE")), PATTERNS)
+    text = "Kundennummer: 4711-0815-42"
+    [hit] = m.find(text)
+    assert hit.category == "KUNDE" and hit.source.startswith("begriff:")
+
+
+# --------------------------------------------------------------------------- Runde 3: KI-Text, Paket, Inbox
+
+@needs_tesseract
+def test_ki_text_includes_text_from_embedded_images(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 72), "Anlage zum Bescheid 2025 mit viel normalem Text, Betrag 1.234,56 EUR", fontsize=10)
+    page.insert_image(pymupdf.Rect(50, 120, 500, 195), stream=_name_png("Erika Mustermann 777,00 EUR"))
+    doc.save(tmp_path / "in.pdf")
+    process(tmp_path / "in.pdf", NAME_MATCHER, tmp_path / "out.pdf", tmp_path / "out.txt")
+    text = (tmp_path / "out.txt").read_text()
+    assert "[Bild]" in text and "[NAME_1]" in text and "777,00" in text and "Mustermann" not in text
+
+
+def test_bundle_and_ignore(sample_pdf, tmp_path):
+    from data_black.inbox import run_inbox, snapshot, write_bundle
+
+    base = tmp_path / "ablage"
+    (base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, base / "inbox" / "a.pdf")
+    shutil.copy(sample_pdf, base / "inbox" / "b.pdf")
+    (base / "inbox" / "~$sperre.pdf").write_text("x")  # Office-Sperrdatei wird ignoriert
+    assert sorted(p.name for p in snapshot(base)) == ["a.pdf", "b.pdf"]
+
+    m = Matcher(terms(("Max Mustermann", "NAME")), PATTERNS)
+    result = run_inbox(base, m, ignore=frozenset({base / "inbox" / "b.pdf"}))
+    assert [str(r.path) for r in result.done] == ["a.pdf"]
+    assert (base / "inbox" / "b.pdf").exists()
+
+    bundle = write_bundle(base, result.done).read_text()
+    assert bundle.startswith("# KI-Paket – 1 Dokument(e)") and "## a.pdf" in bundle
+    assert "[NAME_1]" in bundle and "Max Mustermann" not in bundle
+
+
+# --------------------------------------------------------------------------- Runde 3: Datenbank
+
+def test_settings_placeholders_and_find(tmp_path):
+    db = TermDB(tmp_path / "t.db")
+    assert db.setting("ordner") is None and db.setting("ordner", "x") == "x"
+    db.set_setting("ordner", "/tmp/a")
+    db.set_setting("ordner", "/tmp/b")
+    assert db.setting("ordner") == "/tmp/b"
+
+    db.placeholder("NAME", "begriff:1", "Erika Mustermann")
+    db.placeholder("IBAN", "de89", IBAN)
+    assert [p.text for p in db.placeholders()] == ["[IBAN_1]", "[NAME_1]"]
+    assert db.reset_placeholders() == 2 and db.placeholders() == []
+    assert db.placeholder("NAME", "begriff:2", "Max") == "[NAME_1]"  # Nummerierung beginnt neu
+
+    db.add("Erika Mustermann", category="NAME")
+    assert [t.value for t in db.find("erika mustermann")] == ["Erika Mustermann"]
+
+
+# --------------------------------------------------------------------------- Runde 3: Kommandozeile
+
+def test_cli_list_filters_and_remove_by_value(tmp_path, capsys):
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Erika Mustermann", "Max Mustermann", "-k", "NAME"])
+    main(["--db", db, "add", "Musterstraße 12", "-k", "ADRESSE"])
+    capsys.readouterr()
+    main(["--db", db, "list", "-k", "adresse"])
+    out = capsys.readouterr().out
+    assert "Musterstraße 12" in out and "Erika" not in out and "1 von 3 Begriffen" in out
+    main(["--db", db, "list", "-s", "max"])
+    assert "Max Mustermann" in capsys.readouterr().out
+    main(["--db", db, "remove", "erika mustermann", "999"])
+    out = capsys.readouterr().out
+    assert "Erika Mustermann gelöscht" in out and "[999] nicht gefunden" in out
+    main(["--db", db, "ausnahme", "add", "Mustermann GmbH"])
+    main(["--db", db, "ausnahme", "remove", "mustermann gmbh"])
+    assert "gelöscht" in capsys.readouterr().out
+
+
+def test_cli_scan_exit_code_and_missing_file(sample_pdf, tmp_path, capsys):
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Max Mustermann", "-k", "NAME"])
+    assert main(["--db", db, "scan", str(sample_pdf)]) == 3
+    clean = tmp_path / "sauber.pdf"
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "Nur ein Betrag: 1.234,56 EUR", fontsize=11)
+    doc.save(clean)
+    assert main(["--db", db, "scan", str(clean)]) == 0
+    capsys.readouterr()
+    assert main(["--db", db, "restore", str(tmp_path / "gibt-es-nicht.txt")]) == 1
+    assert "Fehler:" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["--db", db, "inbox", "--dpi", "10"])
+
+
+def test_cli_restore_to_file_and_placeholder_list(tmp_path, capsys):
+    db = str(tmp_path / "t.db")
+    TermDB(db).placeholder("NAME", "begriff:1", "Erika Mustermann")
+    (tmp_path / "antwort.txt").write_text("Für [Name_1] gilt …", encoding="utf-8")
+    assert main(["--db", db, "restore", str(tmp_path / "antwort.txt"), "-o", str(tmp_path / "echt.txt")]) == 0
+    assert (tmp_path / "echt.txt").read_text() == "Für Erika Mustermann gilt …"
+    capsys.readouterr()
+    main(["--db", db, "platzhalter", "-s", "erika"])
+    assert "[NAME_1]" in capsys.readouterr().out
+    assert main(["--db", db, "platzhalter", "--zuruecksetzen", "--ja"]) == 0
+    assert TermDB(db).placeholders() == []
+
+
+def test_cli_redact_discards_unsafe_output(sample_pdf, tmp_path, monkeypatch, capsys):
+    from data_black import cli
+    from data_black.redact import Finding, Report
+
+    def unsafe(path, matcher, out, text_out, **kw):
+        out.write_text("halb geschwärzt")
+        report = Report(path, out, text_out)
+        report.residual.append(Finding(1, "NAME", "begriff:1", "x"))
+        return report
+
+    monkeypatch.setattr(cli, "process", unsafe)
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Max Mustermann", "-k", "NAME"])
+    assert main(["--db", db, "redact", str(sample_pdf), "-o", str(tmp_path / "res")]) == 2
+    assert list((tmp_path / "res").iterdir()) == []
+    assert "Ausgabe verworfen" in capsys.readouterr().err
+
+
+def test_cli_watch_mode(sample_pdf, tmp_path, monkeypatch, capsys):
+    from data_black import cli
+
+    base = tmp_path / "ablage"
+    (base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, base / "inbox" / "a.pdf")
+    (base / "inbox" / "notiz.docx").write_text("x")
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Max Mustermann", "-k", "NAME"])
+
+    sleeps = []
+
+    def fake_sleep(_):
+        sleeps.append(1)
+        if len(sleeps) >= 4:  # nach einigen Runden wie Ctrl+C beenden
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", fake_sleep)
+    capsys.readouterr()
+    assert main(["--db", db, "inbox", str(base), "--beobachten", "--paket"]) == 130
+    out = capsys.readouterr().out
+    assert (base / "output" / "a.pdf").exists() and list((base / "output").glob("KI-Paket_*.md"))
+    assert out.count("notiz.docx") == 1  # nicht unterstützte Datei wird nur einmal gemeldet
+
+
+# --------------------------------------------------------------------------- Runde 3: Fenster
+
+def test_gui_settings_are_remembered(tmp_path):
+    tk = pytest.importorskip("tkinter")
+    from data_black import gui
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Kein Display")
+    root.withdraw()
+    db_path, folder = tmp_path / "g.db", tmp_path / "ablage"
+    folder.mkdir()
+    app = gui.App(root, db_path, folder)
+    app.redact.with_text.set(False)
+    app.redact.auto.set(True)
+    app.quit()
+
+    root = tk.Tk()
+    root.withdraw()
+    again = gui.App(root, db_path)  # ohne Ordner-Angabe: zuletzt gewählter Ordner
+    assert again.base == folder
+    assert again.redact.with_text.get() is False and again.redact.auto.get() is True
+    assert gui.display_path(Path.home() / "x" / "y") == "~/x/y"
+    root.destroy()
+
+
+def test_gui_auto_mode_copy_texts_and_mapping(app, sample_pdf, monkeypatch):
+    from data_black import gui
+
+    app.db.add("Max Mustermann", category="NAME")
+    app.data_changed()
+    tab = app.redact
+    (app.base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, app.base / "inbox" / "bescheid.pdf")
+    (app.base / "inbox" / "notiz.docx").write_text("x")
+
+    tab.auto.set(True)
+    tab._watch_inbox()          # 1. Blick: Stand merken
+    assert not tab.running
+    tab._watch_inbox()          # 2. Blick: unverändert → automatisch schwärzen
+    deadline = time.time() + 60
+    while tab.running and time.time() < deadline:
+        app.root.update()
+        time.sleep(0.05)
+    assert (app.base / "output" / "bescheid.pdf").exists()
+    assert app.base / "inbox" / "notiz.docx" in tab._failed  # nicht unterstützt → nicht endlos wiederholen
+    tab._watch_inbox()
+    tab._watch_inbox()
+    assert not tab.running
+
+    tab.copy_ki_texts()
+    clip = app.root.clipboard_get()
+    assert "## bescheid.pdf" in clip and "[NAME_1]" in clip and "Max Mustermann" not in clip
+
+    app.restore.on_show()
+    assert ("[NAME_1]", "Max Mustermann") in rows(app.restore.mapping)
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: True)
+    app.restore.reset_mapping()
+    assert rows(app.restore.mapping) == []
+
+
+def test_gui_open_documents_and_sorting(app, sample_pdf, tmp_path):
+    extra = tmp_path / "per-drop.pdf"
+    shutil.copy(sample_pdf, extra)
+    app.open_documents(str(extra), str(tmp_path / "gibt-es-nicht.pdf"))
+    assert (app.base / "inbox" / "per-drop.pdf").exists() and extra.exists()
+    assert app.notebook.select() == str(app.redact)
+
+    for value in ("Zeta", "Alpha", "Mitte"):
+        app.db.add(value, category="NAME")
+    app.data_changed()
+    t = app.terms
+    t.sort_by("value")
+    assert [v for _, _, v in rows(t.tree)] == ["Alpha", "Mitte", "Zeta"]
+    t.sort_by("value")
+    assert [v for _, _, v in rows(t.tree)] == ["Zeta", "Mitte", "Alpha"]

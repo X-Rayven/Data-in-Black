@@ -8,6 +8,7 @@ Anschrift:                [ADRESSE_1], [ADRESSE_2]
 Geburtsdatum:          [GEBURTSDATUM_1]
 Identifikationsnr.:    [STEUER_ID_1]
 Personalnummer:       [PERSONALNUMMER_1]
+Versichertennummer:  [VERSICHERTENNUMMER_1]
 Zeile Bezeichnung	Betrag EUR
 3.	Bruttoarbeitslohn	52.400,00
 4.	Einbehaltene Lohnsteuer	8.215,00

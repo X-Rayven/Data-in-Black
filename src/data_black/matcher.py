@@ -213,6 +213,11 @@ class Matcher:
                            for e in exceptions if e.strip()]
         self._compiled: dict[bool, list[tuple[Term, regex.Pattern]]] = {}
 
+    @property
+    def signatures(self) -> bool:
+        """Unterschriften schwärzen? (Muster "unterschrift" – wirkt auf das Bild, nicht auf den Text)"""
+        return any(p.name == "unterschrift" for p in self.patterns)
+
     def _rules(self, ocr: bool) -> list[tuple[Term, regex.Pattern]]:
         if ocr not in self._compiled:
             self._compiled[ocr] = [(t, compile_term(t, ocr)) for t in self.terms]
@@ -263,11 +268,12 @@ def _normalize(value: str) -> str:
 def merge(matches: list[Match]) -> list[Match]:
     """Überlappende Treffer zusammenfassen; die Kategorie des längsten Treffers gewinnt.
 
-    Bei gleicher Länge gewinnt ein Datenbank-Begriff vor einem Muster – so bekommt ein
-    Wert immer denselben Platzhalter, egal ob ihn zusätzlich ein Muster findet.
+    Ein Datenbank-Begriff gewinnt immer vor einem Muster, auch wenn das Muster mehr Text
+    erfasst ("Herr Max Mustermann" um den Begriff "Mustermann") – so behält der Begriff
+    seinen nummerierten Platzhalter und bleibt rückübersetzbar.
     """
-    def rank(m: Match) -> tuple[int, bool]:
-        return m.end - m.start, m.source.startswith("begriff:")
+    def rank(m: Match) -> tuple[bool, int]:
+        return m.source.startswith("begriff:"), m.end - m.start
 
     merged: list[tuple[Match, tuple[int, bool]]] = []  # (Treffer, Rang des bestimmenden Treffers)
     for m in sorted(matches, key=lambda m: (m.start, -(m.end - m.start))):
@@ -303,6 +309,11 @@ def local_namer() -> Namer:
 
 
 def placeholder_for(match: Match, text: str, namer: Namer) -> str:
+    # Muster-Treffer (Steuerberater, fremde IBAN, ...) stehen nicht in der Datenbank: geschwärzt,
+    # aber ohne Nummer und ohne Eintrag in der Zuordnung – [NAME] statt [NAME_7]. Nummeriert und
+    # rückübersetzbar ist nur, was in der Datenbank steht.
+    if match.source.startswith("muster:"):
+        return f"[{match.category}]"
     return namer(match.category, match.key or _normalize(match.text(text)), match.value(text))
 
 

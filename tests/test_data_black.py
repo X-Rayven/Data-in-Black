@@ -123,7 +123,24 @@ def test_pdf_redaction_removes_text_but_keeps_amounts(sample_pdf, tmp_path):
 
     export = txt.read_text()
     assert "Herrn [NAME_1], [ADRESSE_1]" in export
-    assert "[IBAN_1]" in export and "[KUNDE_1]" in export and "45.000,00" in export
+    assert "[IBAN]" in export and "[KUNDE_1]" in export and "45.000,00" in export
+
+
+def test_pattern_hits_without_number():
+    """Muster-Treffer ohne Nummer, Datenbank-Begriffe nummeriert und vorrangig, Grußformeln kein Name."""
+    from data_black import ner
+    from data_black.db import restore
+
+    if not ner.available():
+        pytest.skip("spaCy-Modell fehlt")
+    db_terms = terms(("Mustermann", "NAME"))
+    m = Matcher(db_terms, PATTERNS)
+    text = (f"Herr Max Mustermann, IBAN {IBAN}\nSteuerberaterin Anna Schmidt\n"
+            "Mit freundlichen Grüßen\nFreundliche Grüße")
+    out = with_placeholders(text, m.find(text))
+    assert out == ("Herr [NAME_1], IBAN [IBAN]\nSteuerberaterin [NAME]\n"
+                   "Mit freundlichen Grüßen\nFreundliche Grüße")
+    assert restore(out, {"[NAME_1]": "Mustermann"})[0].startswith("Herr Mustermann")
 
 
 def test_redaction_rect_does_not_eat_neighbours(tmp_path):
@@ -477,7 +494,7 @@ def test_gui_test_tab(app):
     found = rows(app.test.hits)
     assert [r[:2] for r in found] == [("NAME", "Lehrnann"), ("IBAN", IBAN)]
     assert "Begriff „Lehmann“" in found[0][2]
-    assert app.test.output.get("1.0", "end").strip() == "Herr [NAME_1], IBAN [IBAN_1], Betrag 1.234,56"
+    assert app.test.output.get("1.0", "end").strip() == "Herr [NAME_1], IBAN [IBAN], Betrag 1.234,56"
     assert app.test.input.tag_ranges("hit")
 
 
@@ -1494,7 +1511,7 @@ def test_restore_folder(sample_pdf, tmp_path):
     assert not (project / "_originale").exists() and not (project / "Bescheid_[NAME_1].pdf").exists()
 
 
-def test_skill_runs_with_database_terms_only(sample_pdf, tmp_path):
+def test_skill_numbers_only_database_terms(sample_pdf, tmp_path):
     import os
     import subprocess
 
@@ -1507,7 +1524,9 @@ def test_skill_runs_with_database_terms_only(sample_pdf, tmp_path):
     out = subprocess.run([str(run), str(project)], env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     text = all_text(project / "a.pdf")
-    assert "Max Mustermann" not in text and "DE89 3704" in text  # fremde IBAN bleibt: nur Datenbank-Begriffe
+    assert "Max Mustermann" not in text and "DE89 3704" not in text
+    # Nur der Datenbank-Begriff wird nummeriert, Muster-Treffer nicht.
+    assert "[NAME_1]" in text and "[IBAN]" in text and "[IBAN_1]" not in text
 
 
 def test_gui_new_category_dark_mode_and_logo(app, monkeypatch):
@@ -1610,6 +1629,154 @@ def test_image_bars_are_labelled(tmp_path):
     assert dark and light_in_bar > 0  # weiße Schrift im schwarzen Balken
 
 
+def _degraded_scan(path: Path) -> None:
+    """Kleine, blasse Schrift auf Linienmuster mit Rauschen – wie ein schlecht fotografierter Ausweis."""
+    import random
+
+    from PIL import ImageFilter
+
+    random.seed(1)
+    img = Image.new("L", (900, 260), 200)
+    draw = ImageDraw.Draw(img)
+    for x in range(0, 900, 7):
+        draw.line([(x, 0), (x + 120, 260)], fill=175)
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 14)
+    except OSError:
+        font = ImageFont.load_default(size=14)
+    draw.text((20, 30), "Name: Erika Mustermann", font=font, fill=120)
+    draw.text((20, 58), "Anschrift: Musterstraße 12, Musterstadt", font=font, fill=120)
+    px = img.load()
+    for _ in range(int(900 * 260 * 0.04)):
+        px[random.randrange(900), random.randrange(260)] = random.choice((60, 250))
+    img.filter(ImageFilter.GaussianBlur(0.6)).convert("RGB").save(path)
+
+
+@needs_tesseract
+def test_bad_scan_is_enhanced_before_ocr(tmp_path):
+    """Schlechter Scan: aufbereitete Durchgänge finden, was der normale nicht liest – Balken im Original."""
+    from data_black.redact import MIN_OCR_CONFIDENCE, ocr_layers
+
+    _degraded_scan(tmp_path / "scan.png")
+    m = Matcher(terms(("Erika Mustermann", "NAME"), ("Musterstraße 12", "ADRESSE")))
+    img = Image.open(tmp_path / "scan.png")
+    layers = ocr_layers(img, lambda box: box)
+    assert len(layers) > 3  # aufbereitete Durchgänge kamen dazu
+    assert all(r[2] <= img.width + 1 and r[3] <= img.height + 1 for l in layers for r in l.rects if r)
+
+    report = process(tmp_path / "scan.png", m, tmp_path / "out.png", None)
+    assert report.counts().keys() >= {"NAME", "ADRESSE"}
+    # Balken liegen im Original über dem Namen (Zeile 1, rechts von "Name:"), nicht irgendwo.
+    out = Image.open(tmp_path / "out.png").convert("L")
+    name_area = out.crop((70, 30, 180, 46))
+    assert sum(1 for v in name_area.getdata() if v < 40) > 0.5 * name_area.width * name_area.height
+    assert min(out.crop((300, 150, 900, 260)).getdata()) > 0  # unten rechts keine Balken
+
+
+SIGNATURE_BODY = "Die Unterschrift des Notars wird durch Siegel und Datum auf der letzten Seite bestätigt."
+
+
+def _scribble(x: float, y: float, w: float, h: float, n: int = 60) -> list[tuple[float, float]]:
+    import math
+
+    return [(x + w * i / n, y + h / 2 + h / 2 * math.sin(i * 0.9) * (0.6 + 0.4 * math.cos(i * 0.31)))
+            for i in range(n + 1)]
+
+
+def test_signature_vector_drawing_removed_from_pdf(tmp_path):
+    """Gezeichnete Unterschrift (Vektorgrafik) über „Unterschrift“ verschwindet; Linie und Fließtext bleiben."""
+    from data_black.patterns import PATTERNS_BY_NAME
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 100), SIGNATURE_BODY, fontsize=9)
+    page.draw_line((320, 700), (520, 700), width=0.7)
+    page.insert_text((50, 715), "Musterstadt, 07.11.2025", fontsize=10)
+    page.insert_text((330, 715), "Unterschrift Käufer", fontsize=10)
+    shape = page.new_shape()
+    points = _scribble(335, 660, 150, 30)
+    for a, b in zip(points, points[1:]):
+        shape.draw_line(a, b)
+    shape.finish(width=1.2, color=(0, 0, 0.5))
+    shape.commit()
+    doc.save(tmp_path / "in.pdf")
+
+    report = process(tmp_path / "in.pdf", Matcher([], [PATTERNS_BY_NAME["unterschrift"]]), tmp_path / "out.pdf", None)
+    assert report.ok and report.counts() == {"UNTERSCHRIFT": 1}
+    out = pymupdf.open(tmp_path / "out.pdf")[0]
+    assert "[UNTERSCHRIFT]" in out.get_text() and SIGNATURE_BODY in out.get_text().replace("\n", " ")
+    blue = [d for d in out.get_drawings() if d.get("color") == (0.0, 0.0, 0.5)]
+    assert blue == []  # die Striche der Unterschrift sind weg, nicht nur überdeckt
+
+
+@needs_tesseract
+def test_signature_in_scan(tmp_path):
+    """Scan: Unterschrift über und rechts neben der Beschriftung – Fließtext und leeres Feld lösen nichts aus."""
+    import math
+
+    from data_black.patterns import PATTERNS_BY_NAME
+
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 30)
+    except OSError:
+        font = ImageFont.load_default(size=30)
+    img = Image.new("RGB", (1240, 1300), "white")
+    draw = ImageDraw.Draw(img)
+    draw.text((60, 80), "Die Unterschrift des Notars wird durch Siegel und Datum", font=font, fill="black")
+    draw.text((60, 120), "auf der letzten Seite dieser Urkunde bestätigt.", font=font, fill="black")
+    draw.line([(660, 760), (1100, 760)], fill="black", width=2)
+    draw.text((60, 770), "Musterstadt, 07.11.2025", font=font, fill="black")
+    draw.text((680, 770), "Unterschrift", font=font, fill="black")
+    draw.line([(x * 2.6 - 200, y * 2.6 - 1100) for x, y in _scribble(335, 660, 150, 30)], fill=(20, 20, 120), width=4)
+    draw.text((60, 1000), "Unterschrift:", font=font, fill="black")
+    draw.line([(300 + 6 * i, 1015 + 25 * math.sin(i * 0.8)) for i in range(60)], fill=(20, 20, 120), width=4)
+    draw.line([(660, 1190), (1100, 1190)], fill="black", width=2)
+    draw.text((680, 1200), "Unterschrift", font=font, fill="black")  # leeres Feld
+    img.save(tmp_path / "scan.png")
+
+    m = Matcher([], [PATTERNS_BY_NAME["unterschrift"]])
+    report = process(tmp_path / "scan.png", m, tmp_path / "out.png", None)
+    assert report.counts() == {"UNTERSCHRIFT": 2}
+    out = Image.open(tmp_path / "out.png").convert("RGB")
+    blue = lambda box: sum(1 for r, g, b in out.crop(box).getdata() if b > 80 and r < 60)  # noqa: E731
+    assert blue((640, 590, 1100, 720)) == 0 and blue((280, 980, 680, 1050)) == 0  # Unterschriften weg
+    dark = lambda box: sum(1 for v in out.convert("L").crop(box).getdata() if v < 30)  # noqa: E731
+    assert dark((60, 160, 1240, 580)) == 0  # unter dem Fließtext kein Balken
+    before = sum(1 for v in img.convert("L").crop((300, 70, 1240, 115)).getdata() if v < 30)
+    assert dark((300, 70, 1240, 115)) <= before * 1.1  # Fließtext-Zeile unverändert, kein Balken
+    assert dark((640, 1080, 1120, 1185)) == 0  # leeres Feld bleibt leer
+
+    assert process(tmp_path / "scan.png", Matcher([]), None, None).counts() == {}  # --muster keine
+
+
+@pytest.mark.parametrize("kind", ["pdf", pytest.param("png", marks=needs_tesseract)])
+def test_verification_fixes_missed_spots(tmp_path, monkeypatch, kind):
+    """Übersieht der erste Durchgang etwas, schwärzt die Nachprüfung es nach – statt die Datei aufzugeben."""
+    from data_black import redact
+
+    monkeypatch.setattr(redact, "_redaction_rects", lambda *a, **k: ([], []))  # erster Durchgang: nichts
+    if kind == "pdf":
+        doc = pymupdf.open()
+        doc.new_page().insert_text((50, 72), "Herrn Max Mustermann, Betrag 1.234,56 EUR", fontsize=11)
+        doc.save(tmp_path / "in.pdf")
+    else:
+        try:
+            font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 40)
+        except OSError:
+            font = ImageFont.load_default(size=40)
+        img = Image.new("RGB", (1200, 200), "white")
+        ImageDraw.Draw(img).text((40, 70), "Herrn Max Mustermann, Betrag 1.234,56 EUR", font=font, fill="black")
+        img.save(tmp_path / "in.png")
+    src = tmp_path / f"in.{kind}"
+    out = tmp_path / f"out.{kind}"
+
+    report = process(src, Matcher(terms(("Max Mustermann", "NAME"))), out, None)
+    assert report.ok, (report.residual, report.shifted)
+    assert any("nachgeschwärzt" in w for w in report.warnings)
+    text = all_text(out) if kind == "pdf" else redact.ocr_layers(Image.open(out), lambda b: b)[0].text
+    assert "Mustermann" not in text and "Betrag" in text  # nur die Fundstelle nachgeschwärzt
+
+
 def test_long_placeholder_fits_narrow_bar(tmp_path):
     """Regression: PyMuPDF verwarf knapp nicht passende Beschriftungen stillschweigend."""
     doc = pymupdf.open()
@@ -1619,7 +1786,7 @@ def test_long_placeholder_fits_narrow_bar(tmp_path):
 
     process(tmp_path / "in.pdf", Matcher([], [PATTERNS_BY_NAME["versichertennummer"]]), tmp_path / "out.pdf", None)
     text = all_text(tmp_path / "out.pdf")
-    assert "[VERSICHERTENNUMMER_1]" in text and "A123456780" not in text and "Ende" in text
+    assert "[VERSICHERTENNUMMER]" in text and "A123456780" not in text and "Ende" in text
 
 
 def test_cli_only_bars(sample_pdf, tmp_path):

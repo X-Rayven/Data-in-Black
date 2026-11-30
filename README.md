@@ -247,37 +247,41 @@ ungeschwärzt.
 
 ## Eingebaute Muster
 
-Alle Muster sind standardmäßig aktiv. Anzeigen: `data-black patterns`. Auswahl beim Schwärzen:
-`--muster alle` (Standard), `--muster keine` oder z. B. `--muster iban,steuer_id,email`.
+Alle Muster sind standardmäßig aktiv. Was sie finden, wird geschwärzt, bekommt aber einen Platzhalter
+**ohne Nummer** (`[NAME]`, `[IBAN]`) und landet nicht in der Zuordnung – nummeriert und rückübersetzbar
+ist nur, was in der Begriffs-Datenbank steht. Einen fremden Wert, den du brauchst, trägst du als Begriff
+(geschwärzt, rückübersetzbar) oder als Ausnahme (bleibt lesbar) ein.
+Anzeigen: `data-black patterns`. Auswahl beim Schwärzen: `--muster alle` (Standard), `--muster keine`
+(nur Datenbank) oder z. B. `--muster iban,steuer_id,email`.
 
 | Name | Platzhalter | Erkennt | Beispiel |
 |---|---|---|---|
-| `iban` | `[IBAN_n]` | IBAN mit gültiger Prüfsumme | `DE89 3704 0044 0532 0130 00` |
-| `email` | `[EMAIL_n]` | E-Mail-Adressen | `erika@example.com` |
-| `steuer_id` | `[STEUER_ID_n]` | Steuer-ID (11 Ziffern, Prüfziffer) | `86 095 742 719` |
-| `steuernummer` | `[STEUERNUMMER_n]` | Steuernummer | `123/456/78901` |
-| `svnr` | `[SV_NUMMER_n]` | Sozialversicherungs-/Rentenversicherungsnummer | `12 010185 M 123` |
-| `telefon` | `[TELEFON_n]` | Telefonnummern | `030 1234567`, `+49 171 1234567` |
-| `strasse` | `[ADRESSE_n]` | Straße mit Hausnummer (auch ohne Eintrag in der Datenbank) | `Lindenallee 15a`, `Karl-Marx-Straße 7` |
-| `kreditkarte` | `[KREDITKARTE_n]` | Kreditkartennummern (Luhn-Prüfung) | `4111 1111 1111 1111` |
+| `iban` | `[IBAN]` | IBAN mit gültiger Prüfsumme | `DE89 3704 0044 0532 0130 00` |
+| `email` | `[EMAIL]` | E-Mail-Adressen | `erika@example.com` |
+| `steuer_id` | `[STEUER_ID]` | Steuer-ID (11 Ziffern, Prüfziffer) | `86 095 742 719` |
+| `steuernummer` | `[STEUERNUMMER]` | Steuernummer | `123/456/78901` |
+| `svnr` | `[SV_NUMMER]` | Sozialversicherungs-/Rentenversicherungsnummer | `12 010185 M 123` |
+| `telefon` | `[TELEFON]` | Telefonnummern | `030 1234567`, `+49 171 1234567` |
+| `strasse` | `[ADRESSE]` | Straße mit Hausnummer (auch ohne Eintrag in der Datenbank) | `Lindenallee 15a`, `Karl-Marx-Straße 7` |
+| `kreditkarte` | `[KREDITKARTE]` | Kreditkartennummern (Luhn-Prüfung) | `4111 1111 1111 1111` |
 
 **Kontext-Muster** – geschwärzt wird nur der *Wert* hinter der Beschriftung, die Beschriftung bleibt für die
 KI lesbar. Der Wert muss mindestens 3 Ziffern enthalten („Nr. 1“ oder „siehe Anlage“ bleiben stehen):
 
 | Name | Platzhalter | Beschriftungen | Beispiel |
 |---|---|---|---|
-| `name_kontext` | `[NAME_n]` | Name:, Vorname:, Arbeitnehmer:, Kontoinhaber:, Steuerpflichtiger: … (mit Doppelpunkt; Titel bleiben stehen) | `Name: Erika Mustermann` |
-| `geburtsdatum` | `[GEBURTSDATUM_n]` | geb., geboren (am), Geburtsdatum, Geburtstag | `geb. am 14.03.1985` |
-| `kundennummer` | `[KUNDENNUMMER_n]` | Kundennummer, Kunden-Nr., Kd.-Nr. | `Kd.-Nr.: 98765` |
-| `vertragsnummer` | `[VERTRAGSNUMMER_n]` | Vertrags-, Versicherungsschein-, Policen-Nr. | `Policen-Nr. 55 123 456` |
-| `personalnummer` | `[PERSONALNUMMER_n]` | Personalnummer, Pers.-Nr. | `Pers.-Nr.: PN-0815-4711` |
-| `versichertennummer` | `[VERSICHERTENNUMMER_n]` | Versicherten-, Mitgliedsnummer, KVNR | `KVNR: A123456780` |
-| `kontonummer` | `[KONTONUMMER_n]` | Konto-, Depotnummer, Kto.-Nr. | `Depotnummer 987 654 321` |
-| `mandatsreferenz` | `[MANDATSREFERENZ_n]` | Mandatsreferenz (SEPA) | `Mandatsreferenz: MR-2025-004711` |
-| `ausweisnummer` | `[AUSWEISNUMMER_n]` | Ausweisnummer, Personalausweis, Reisepass, Pass-Nr. – mit Prüfziffer (ICAO) | `Ausweisnummer: T220001293` |
-| `kennzeichen` | `[KENNZEICHEN_n]` | Kennzeichen, amtl./Kfz-Kennzeichen | `amtl. Kennzeichen: M-AB 1234` |
+| `name_kontext` | `[NAME]` | Name:, Vorname:, Arbeitnehmer:, Kontoinhaber:, Steuerpflichtiger: … (mit Doppelpunkt; Titel bleiben stehen) | `Name: Erika Mustermann` |
+| `geburtsdatum` | `[GEBURTSDATUM]` | geb., geboren (am), Geburtsdatum, Geburtstag | `geb. am 14.03.1985` |
+| `kundennummer` | `[KUNDENNUMMER]` | Kundennummer, Kunden-Nr., Kd.-Nr. | `Kd.-Nr.: 98765` |
+| `vertragsnummer` | `[VERTRAGSNUMMER]` | Vertrags-, Versicherungsschein-, Policen-Nr. | `Policen-Nr. 55 123 456` |
+| `personalnummer` | `[PERSONALNUMMER]` | Personalnummer, Pers.-Nr. | `Pers.-Nr.: PN-0815-4711` |
+| `versichertennummer` | `[VERSICHERTENNUMMER]` | Versicherten-, Mitgliedsnummer, KVNR | `KVNR: A123456780` |
+| `kontonummer` | `[KONTONUMMER]` | Konto-, Depotnummer, Kto.-Nr. | `Depotnummer 987 654 321` |
+| `mandatsreferenz` | `[MANDATSREFERENZ]` | Mandatsreferenz (SEPA) | `Mandatsreferenz: MR-2025-004711` |
+| `ausweisnummer` | `[AUSWEISNUMMER]` | Ausweisnummer, Personalausweis, Reisepass, Pass-Nr. – mit Prüfziffer (ICAO) | `Ausweisnummer: T220001293` |
+| `kennzeichen` | `[KENNZEICHEN]` | Kennzeichen, amtl./Kfz-Kennzeichen | `amtl. Kennzeichen: M-AB 1234` |
 
-**Namenserkennung per Sprachmodell** – `namen_ki`, Platzhalter `[NAME_n]`:
+**Namenserkennung per Sprachmodell** – `namen_ki`, Platzhalter `[NAME]`:
 
 Ein lokales deutsches Sprachmodell ([spaCy](https://spacy.io) `de_core_news_md`) erkennt Personennamen im
 Fließtext. Weil es sich auch irrt (es hält z. B. „Bruttoarbeitslohn“ für eine Person), wird nur automatisch
@@ -289,12 +293,23 @@ geschwärzt, was eindeutig ist:
 | ein Namenswort nach Anrede/Titel: „Herr Becker“, „Frau Dr. Wolff“ | wird geschwärzt |
 | ein einzelnes Wort ohne Anrede: „Lena“ | nur **Vorschlag** (Vorschau, `scan`) |
 | Fachbegriffe (…lohn, …steuer, …nummer, …ung …) | wird ignoriert |
+| Grußformeln („Freundliche Grüße“, „Mit freundlichen Grüßen“) | wird ignoriert |
 
 Ist das Modell nicht installiert, fehlt nur diese Erkennung – `data-black patterns` zeigt dann
 „nicht installiert“. Abschalten: `--muster` ohne `namen_ki` angeben.
 
-Findet ein Datenbank-Begriff und ein Muster dieselbe Stelle, gewinnt der Begriff – so bekommt ein Wert
-immer denselben Platzhalter.
+**Unterschriften** – `unterschrift`, Platzhalter `[UNTERSCHRIFT]`:
+
+Handschrift kann die Texterkennung nicht lesen – geschwärzt wird deshalb die *Tinte* im Feld über bzw. rechts
+neben einer Beschriftung wie „Unterschrift“, „Datum, Unterschrift“, „Unterzeichner“, „Signatur“ oder
+„Handzeichen“. Nur Beschriftungen in kurzen Zeilen zählen („Die Unterschrift des Notars …“ im Fließtext nicht),
+durchgehende Linien und digitaler Text gelten nicht als Tinte, ein leeres Feld bleibt leer. Im PDF werden
+gezeichnete Unterschriften (Vektorgrafik) und eingefügte Unterschrifts-Bilder entfernt, nicht nur überdeckt.
+Unterschriften **ohne** Beschriftung (z. B. frei unter einem Brief) werden nicht erkannt – bitte selbst prüfen.
+
+Findet ein Datenbank-Begriff und ein Muster dieselbe Stelle, gewinnt der Begriff – auch wenn das Muster
+mehr Text erfasst („Herr Max Mustermann“ um den Begriff „Mustermann“). So bekommt ein Wert immer denselben
+nummerierten Platzhalter und bleibt rückübersetzbar.
 
 ## Platzhalter und Rückübersetzung
 
@@ -304,8 +319,9 @@ immer denselben Platzhalter.
   Im PDF ist der Platzhalter echter Text – die KI liest ihn auch bei sehr kleiner Schrift. Nur Balken ohne
   Beschriftung: Option `--nur-balken`.
 - Jeder Begriff bekommt **einen festen Platzhalter über alle Dokumente**: `[NAME_1]` ist in der
-  Lohnsteuerbescheinigung dieselbe Person wie im Steuerbescheid. Werte, die ein Muster findet, bekommen
-  ebenfalls einen festen Platzhalter (gleiche IBAN → gleicher Platzhalter).
+  Lohnsteuerbescheinigung dieselbe Person wie im Steuerbescheid. Werte, die nur ein Muster findet, bekommen
+  einen Platzhalter **ohne Nummer** (`[IBAN]`, `[NAME]`) und keinen Eintrag in der Zuordnung – sie bleiben
+  bei der Rückübersetzung einfach stehen.
 - Die Zuordnung liegt lokal in der Datenbank. Liest die OCR einen Namen falsch („Musterrnann“), wird
   bei der Rückübersetzung trotzdem der richtige Wert aus der Datenbank eingesetzt.
 - Die Rückübersetzung versteht auch, was KIs aus Platzhaltern machen: `[Name_1]`, `[name_1]`, `[NAME 1]`,
@@ -323,10 +339,15 @@ data-black/
 
 - Ein Original wandert **nur bei Erfolg** nach `originals/`. Was in `inbox/` liegen bleibt, ist nicht fertig.
 - **Sicherheitsnetz:** Jede Datei wird nach dem Schwärzen **erneut durchsucht** – mit PyMuPDF *und* zur
-  Gegenprobe mit der unabhängigen Bibliothek **pypdf**, die Text anders ausliest. Findet sich noch etwas, oder
-  steht verbliebener Text nicht mehr an seiner alten Position, wird die Ausgabe verworfen und das Original
-  bleibt in der Inbox (Status ✗).
-- **⚠-Hinweis** bei Scans mit OCR-Sicherheit unter 80 % oder wenn gar kein Text erkannt wurde.
+  Gegenprobe mit der unabhängigen Bibliothek **pypdf**, die Text anders ausliest. Findet sich noch etwas an
+  einer bekannten Stelle (z. B. weil die OCR es beim zweiten Lesen anders erkennt), wird dort
+  **nachgeschwärzt** und erneut geprüft – bis zu zweimal, mit ⚠-Hinweis. Bleibt danach etwas übrig, nur pypdf
+  findet es, oder steht verbliebener Text nicht mehr an seiner alten Position, wird die Ausgabe verworfen und
+  das Original bleibt in der Inbox (Status ✗).
+- **Bildverbesserung** bei OCR-Sicherheit unter 80 %: zusätzliche Durchgänge auf aufbereiteten Kopien
+  (vergrößert, Kontrast ausgeglichen, Schwarz-Weiß ohne Hintergrundmuster und Rauschen). Sie dienen nur
+  zum Lesen – geschwärzt wird im Original. Die Treffer aller Durchgänge zählen.
+- **⚠-Hinweis**, wenn auch der beste Durchgang unter 80 % bleibt oder gar kein Text erkannt wurde.
 - Es wird nie etwas überschrieben – bei gleichem Namen entsteht `bescheid (2).pdf`.
 - **Datei- und Ordnernamen** in `output/` werden ebenfalls geschwärzt; die Originale behalten ihren Namen.
 - Versteckte Dateien und Office-Sperrdateien (`~$…`) werden ignoriert.
@@ -392,7 +413,7 @@ DiB schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit an die 
 |---|---|
 | Text im PDF | wird **entfernt** (nicht nur schwarz überdeckt); Beträge, Tabellenlinien und Layout bleiben |
 | Ausgefüllte **Formularfelder**, Kommentare | werden in die Seite übernommen und dann geschwärzt |
-| **Scans**, Seiten aus Bildern | OCR in drei Durchgängen, Bildpixel werden überschrieben |
+| **Scans**, Seiten aus Bildern | OCR in drei Durchgängen (bei schlechter Qualität weitere auf aufbereiteten Bildern), Bildpixel werden überschrieben |
 | **Eingebettete Bilder** auf digitalen Seiten (z. B. eingefügter Scan) | werden per OCR gelesen und geschwärzt; ihr Text erscheint im KI-Text als `[Bild]` |
 | In Streifen **gekachelte Scans** | werden als ganze Seite gelesen – kein Name wird an einer Grenze zerschnitten |
 | Schrift als **Vektorgrafik**, Schriften ohne lesbare Kodierung | werden erkannt und per OCR gelesen |
@@ -616,6 +637,7 @@ mit Passwort (dafür: FileVault).
 | `matcher.py` | Suche: Begriffe, Umlaute, OCR-Toleranz, Ausnahmen, Platzhalter |
 | `patterns.py` | eingebaute Muster und Kontext-Muster |
 | `ner.py` | Namenserkennung per Sprachmodell (optional) |
+| `signature.py` | Unterschriften über ihre Beschriftung finden (Tinte im Feld) |
 | `redact.py` | PDF/Bild schwärzen, OCR, Nachprüfung, Dateinamen |
 | `inbox.py` | Ordner-Workflow, KI-Paket |
 | `inplace.py` | Projektordner direkt schwärzen (`ordner`, Skill) |

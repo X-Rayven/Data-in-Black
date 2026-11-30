@@ -1423,3 +1423,52 @@ def test_street_pattern(text, value):
 @pytest.mark.parametrize("text", ["Wegstrecke 12 km", "Kirchweg", "Bruttoarbeitslohn 52.400,00"])
 def test_street_pattern_no_false_positives(text):
     assert found([], text, patterns=PATTERNS) == []
+
+
+# --------------------------------------------------------------------------- Projektordner direkt schwärzen
+
+def test_redact_folder_in_place(sample_pdf, tmp_path, capsys):
+    import subprocess
+
+    project = tmp_path / "projekt"
+    (project / "belege").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    shutil.copy(sample_pdf, project / "belege" / "Bescheid_Max_Mustermann.pdf")
+    (project / "notizen.md").write_text("bleibt unberührt")
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Max Mustermann", "-k", "NAME"])
+    capsys.readouterr()
+
+    assert main(["--db", db, "ordner", str(project)]) == 0
+    out = capsys.readouterr().out
+    assert "Mustermann" not in out and "030 1234567" not in out   # Ausgabe ohne Werte und Originalnamen
+    redacted = project / "belege" / "Bescheid_[NAME_1].pdf"
+    assert redacted.exists() and "Max Mustermann" not in all_text(redacted)
+    assert (project / "_originale" / "belege" / "Bescheid_Max_Mustermann.pdf").read_bytes() == sample_pdf.read_bytes()
+    assert (project / "notizen.md").read_text() == "bleibt unberührt"
+    assert "_originale/" in (project / ".gitignore").read_text()
+
+    # Zweiter Aufruf: nichts doppelt
+    assert main(["--db", db, "ordner", str(project)]) == 0
+    second = capsys.readouterr().out
+    assert "0 geschwärzt" in second and "1 waren schon geschwärzt" in second
+    assert len(list((project / "_originale").rglob("*.pdf"))) == 1
+
+
+def test_redact_folder_moves_failed_originals_out(sample_pdf, tmp_path, monkeypatch):
+    from data_black import inplace
+    from data_black.redact import Finding, Report
+
+    def unsafe(path, matcher, out, text_out, **kw):
+        out.write_text("halb")
+        report = Report(path, out, None)
+        report.residual.append(Finding(1, "NAME", "begriff:1", "x"))
+        return report
+
+    monkeypatch.setattr(inplace, "process", unsafe)
+    project = tmp_path / "projekt"
+    project.mkdir()
+    shutil.copy(sample_pdf, project / "a.pdf")
+    result = inplace.redact_folder(project, Matcher(terms(("Max Mustermann", "NAME"))))
+    assert [str(r) for r, _ in result.failed] == ["a.pdf"]
+    assert not (project / "a.pdf").exists() and (project / "_originale" / "a.pdf").exists()

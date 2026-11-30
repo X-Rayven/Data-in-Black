@@ -19,7 +19,7 @@
 - [Warum?](#warum) · [Programm](#programm) · [Beispiele](#beispiele) · [Installation](#installation-macos) · [Schnellstart](#schnellstart)
 - [Das Programmfenster](#das-programmfenster) – Begriffe, Ausnahmen, Testen, Schwärzen, Rückübersetzen, Tastenkürzel
 - [Begriffe und Suche](#begriffe-und-suche) · [Eingebaute Muster](#eingebaute-muster) · [Platzhalter](#platzhalter-und-rückübersetzung)
-- [Inbox-Workflow](#inbox-workflow) · [Was alles geschwärzt wird](#was-alles-geschwärzt-wird)
+- [Inbox-Workflow](#inbox-workflow) · [Claude-Code-Skill /schwaerzen](#claude-code-skill-schwaerzen) · [Was alles geschwärzt wird](#was-alles-geschwärzt-wird)
 - [Kommandozeile – alle Befehle](#kommandozeile--alle-befehle) · [Dateien und Speicherorte](#dateien-und-speicherorte)
 - [Datenschutz](#datenschutz) · [Grenzen](#grenzen--bitte-lesen) · [Fehlerbehebung](#fehlerbehebung)
 - [Vergleich mit ähnlichen Projekten](#vergleich-mit-ähnlichen-projekten) · [Entwicklung](#entwicklung)
@@ -321,6 +321,46 @@ data-black/
 
 Ohne Fenster: `Schwaerzen.command` doppelklicken oder `data-black inbox` – auch dauerhaft mit `--beobachten`.
 
+## Claude-Code-Skill /schwaerzen
+
+Für die Arbeit mit [Claude Code](https://claude.com/claude-code) direkt in einem Projektordner
+(z. B. „Steuer 2025“): Der Skill sorgt dafür, dass Claude die Unterlagen **erst schwärzt und dann liest**.
+
+```sh
+./install_skill.sh      # einmalig: Skill global einrichten + Lesesperre für _originale/
+```
+
+Danach in Claude Code im Projektordner: **`/schwaerzen`** (oder `/schwaerzen ~/Steuer/2025`).
+
+Was passiert:
+
+1. Claude führt `data-black ordner <Projektordner>` aus – **ohne** die Dateien vorher zu öffnen oder den
+   Ordner aufzulisten (schon Dateinamen können Namen enthalten).
+2. Jede PDF- und Bilddatei (auch in Unterordnern) wird geschwärzt und **ersetzt das Original an seinem Platz**.
+   Dateinamen werden mitgeschwärzt: `Bescheid_Erika_Mustermann.pdf` → `Bescheid_[NAME_1].pdf`.
+3. Die Originale wandern nach **`_originale/`** im Projektordner – ebenso Dateien, die sich nicht sicher
+   schwärzen ließen. Außerhalb von `_originale/` liegt danach nichts Ungeschwärztes mehr.
+4. Claude liest nur die Ausgabe (Anzahlen je Kategorie, nie die Werte) und arbeitet dann mit den geschwärzten
+   Dateien. Neue Dateien später? `/schwaerzen` erneut – Geschwärztes wird übersprungen.
+
+Absicherung in mehreren Schichten:
+
+| Schicht | Wirkung |
+|---|---|
+| Skill-Regeln | Claude darf vor dem Schwärzen nichts öffnen und `_originale/` nie anfassen |
+| Lesesperre | `install_skill.sh` trägt `Read(//**/_originale/**)` in `~/.claude/settings.json` ein – Claude Code verweigert das Lesen technisch |
+| Ausgabe | `data-black ordner` gibt weder gefundene Werte noch ursprüngliche Dateinamen aus |
+| Git | im Git-Projekt wird `_originale/` automatisch in die `.gitignore` eingetragen |
+| Merkzettel | `_originale/.data-black.json` verhindert doppeltes Schwärzen |
+
+Der Skill liegt im Repo unter [`skills/schwaerzen/`](skills/schwaerzen) und ist per Symlink eingebunden –
+Änderungen im Repo gelten sofort. Antworten von Claude mit Platzhaltern übersetzt du wie gewohnt zurück
+(Reiter „Rückübersetzen“ oder `data-black restore`). Originale zurückholen: Dateien selbst aus `_originale/`
+zurückkopieren.
+
+> Die Lesesperre gilt für Claudes Lese-Werkzeuge. Ein Shell-Befehl wie `cat` wird dadurch nicht technisch
+> verhindert – das regeln die Skill-Regeln.
+
 ## Was alles geschwärzt wird
 
 data-black schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit an die KI gehen würde:
@@ -397,11 +437,12 @@ Nur der Begriff pro Zeile reicht auch – die Kategorie kommt dann aus `-k`, die
 | `data-black inbox --ohne-text` | keine `.txt`-Dateien erzeugen |
 | `data-black inbox --beobachten` | weiterlaufen und neue Dateien automatisch schwärzen (Ende mit Ctrl+C) |
 | `data-black inbox --beobachten --intervall 10` | alle 10 statt 5 Sekunden nachsehen |
+| `data-black ordner ~/Steuer/2025` | Projektordner **direkt** schwärzen: Dateien ersetzen, Originale → `_originale/` (für den [Skill](#claude-code-skill-schwaerzen)) |
 | `data-black scan datei.pdf ordner/` | nur anzeigen, was gefunden würde – schreibt nichts |
 | `data-black redact datei.pdf --text` | einzelne Datei; Ergebnis daneben als `…_geschwaerzt.pdf` (+ `.txt`) |
 | `data-black redact *.pdf -o geschwaerzt/` | mehrere Dateien in einen Zielordner |
 
-Optionen für `inbox`, `scan` und `redact`:
+Optionen für `inbox`, `ordner`, `scan` und `redact`:
 
 | Option | Wirkung |
 |---|---|
@@ -445,6 +486,7 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 | `data-black.app` | Programmfenster (ohne Terminal) – wird von `setup.sh` / `make_app.sh` gebaut |
 | `Begriffe.command` | Programmfenster über das Terminal |
 | `Schwaerzen.command` | `inbox/` des Projektordners schwärzen, Ergebnis im Terminal |
+| `install_skill.sh` | Claude-Code-Skill `/schwaerzen` global einrichten |
 
 ## Dateien und Speicherorte
 
@@ -524,6 +566,7 @@ mit Passwort (dafür: FileVault).
 | `ner.py` | Namenserkennung per Sprachmodell (optional) |
 | `redact.py` | PDF/Bild schwärzen, OCR, Nachprüfung, Dateinamen |
 | `inbox.py` | Ordner-Workflow, KI-Paket |
+| `inplace.py` | Projektordner direkt schwärzen (`ordner`, Skill) |
 | `db.py` | Datenbank, Platzhalter-Zuordnung, Rückübersetzung, Einstellungen |
 | `gui.py` | Programmfenster |
 | `cli.py` | Kommandozeile |

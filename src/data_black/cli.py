@@ -14,6 +14,7 @@ from pathlib import Path
 from . import __version__
 from .db import DEFAULT_DB, KINDS, TermDB, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, write_bundle
+from .inplace import ORIGINALS_DIR, redact_folder
 from .matcher import build_matcher, name_suggestions
 from .patterns import PATTERNS
 from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
@@ -110,6 +111,11 @@ def _build_parser() -> argparse.ArgumentParser:
     ib.add_argument("--intervall", type=int, default=5, help="Sekunden zwischen zwei Blicken in die Inbox")
     _add_doc_options(ib)
     ib.set_defaults(func=cmd_inbox)
+
+    od = sub.add_parser("ordner", help=f"Projektordner direkt schwärzen – Originale → {ORIGINALS_DIR}/")
+    od.add_argument("ordner", type=Path, help="Projektordner (alle Unterordner werden mit verarbeitet)")
+    _add_doc_options(od)
+    od.set_defaults(func=cmd_folder)
 
     sc = sub.add_parser("scan", help="Nur anzeigen, was geschwärzt würde (schreibt nichts)")
     sc.add_argument("inputs", nargs="+", type=Path, help="PDFs, Bilder oder Ordner")
@@ -391,6 +397,29 @@ def cmd_inbox(args) -> int:
         else:
             previous = current
         time.sleep(max(1, args.intervall))
+
+
+def cmd_folder(args) -> int:
+    """Ausgabe ohne gefundene Werte und ohne ursprüngliche Dateinamen – sie wird ggf. von einer KI gelesen."""
+    folder = args.ordner.resolve()
+    if not folder.is_dir():
+        raise ValueError(f"Kein Ordner: {args.ordner}")
+    db = TermDB(args.db)
+    matcher = build_matcher(db, args.muster)
+    if not db.all():
+        print("Hinweis: Die Begriffs-Datenbank ist leer – nur eingebaute Muster und Namenserkennung sind aktiv.")
+    result = redact_folder(folder, matcher, db.placeholder, ocr=args.ocr, dpi=args.dpi,
+                           on_file=lambda rel, i, n: print(f"… [{i}/{n}] {rel}", flush=True))
+    for rel, report in result.done:
+        counts = ", ".join(f"{n}× {c}" for c, n in sorted(report.counts().items())) or "keine Treffer"
+        print(f"✓ {rel}: {counts}")
+        for w in report.warnings:
+            print(f"    ⚠ {w}")
+    for rel, reason in result.failed:
+        print(f"✗ {rel}: {reason} – Original liegt nur in {ORIGINALS_DIR}/, NICHT öffnen")
+    print(f"\n{len(result.done)} geschwärzt, {len(result.failed)} fehlgeschlagen, "
+          f"{len(result.already)} waren schon geschwärzt. Originale: {ORIGINALS_DIR}/")
+    return 2 if result.failed else 0
 
 
 def _inbox_once(args, db: TermDB, matcher, base: Path, ignore: frozenset[Path] = frozenset()) -> InboxResult:

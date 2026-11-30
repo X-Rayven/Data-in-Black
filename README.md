@@ -89,15 +89,15 @@ cd data-black
 ./setup.sh
 ```
 
-`setup.sh` prüft Homebrew und Python, installiert **Tesseract** (OCR) inkl. Deutsch, legt die
-Python-Umgebung `.venv` an, lädt das deutsche **Sprachmodell** für die Namenserkennung (~60 MB, einmalig)
+`setup.sh` prüft Homebrew, installiert **Python 3.13 mit aktuellem Tk** (Fensterbibliothek) und
+**Tesseract** (OCR) inkl. Deutsch, legt die Python-Umgebung `.venv` an, lädt das deutsche **Sprachmodell** für die Namenserkennung (~60 MB, einmalig)
 und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
 
 | Voraussetzung | |
 |---|---|
 | macOS 11 oder neuer | für App, HEIC und „Im Finder zeigen“ |
 | [Homebrew](https://brew.sh) | installiert Tesseract |
-| Python 3.10+ | z. B. `brew install python` |
+| Python 3.13 mit Tk | installiert `setup.sh` selbst (`brew install python-tk@3.13`) |
 
 - **Aktualisieren:** `git pull && ./setup.sh`
 - **Projektordner verschoben?** App neu bauen: `./make_app.sh`
@@ -535,6 +535,7 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 |---|---|
 | App startet nicht oder „nicht verifizierter Entwickler“ | einmal Rechtsklick → „Öffnen“; danach geht der Doppelklick |
 | App startet nach dem Verschieben des Projektordners nicht | `./make_app.sh` im Projektordner |
+| Eingabefelder reagieren zögerlich, Klicks „hängen“ | `./setup.sh` erneut ausführen – stellt auf Python 3.13 mit aktuellem Tk um (alte Tk-Versionen wie 8.6.12 haben auf neuen macOS-Versionen Fokus-Fehler) |
 | „Tesseract fehlt“ / OCR findet nichts | `./setup.sh` erneut ausführen (installiert Tesseract und Deutsch) |
 | Ein Name wird nicht geschwärzt | im Reiter „Testen“ prüfen; bei Scans „wie in einem Scan“ anhaken; Vor- und Nachname einzeln eintragen; in der Vorschau unter „mögliche weitere Namen“ übernehmen |
 | `namen_ki … nicht installiert` | `./setup.sh` erneut ausführen (lädt das Sprachmodell) |

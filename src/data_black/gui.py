@@ -1174,10 +1174,15 @@ def _set_icon(root: tk.Tk) -> None:
 def main(db_path: Path = DEFAULT_DB, base: Path | None = None) -> None:
     root = tk.Tk()
     _set_icon(root)
-    App(root, db_path, base)
+    app = App(root, db_path, base)
     # Beim Start per Doppelklick sonst oft hinter anderen Fenstern versteckt.
     root.lift()
     root.attributes("-topmost", True)
-    root.after(300, lambda: root.attributes("-topmost", False))
-    root.focus_force()
+
+    def settle() -> None:
+        root.attributes("-topmost", False)
+        root.focus_force()              # Fenster aktivieren …
+        app.terms.input.focus_set()     # … und danach den Fokus ins Eingabefeld (sonst liegt er auf dem Fenster)
+
+    root.after(300, settle)
     root.mainloop()

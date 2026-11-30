@@ -49,12 +49,12 @@ def _dpi(value: str) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="data-black",
-        description="Schwärzt private Daten in PDFs und Bildern anhand deiner Begriffs-Datenbank – lokal.",
+        description="DiB (Data in Black) – schwärzt private Daten in PDFs und Bildern anhand deiner Begriffs-Datenbank, lokal.",
         epilog="Hilfe zu einem Befehl: data-black BEFEHL --help",
     )
     shown = f"~/{DEFAULT_DB.relative_to(Path.home())}" if DEFAULT_DB.is_relative_to(Path.home()) else DEFAULT_DB
     p.add_argument("--db", type=Path, default=DEFAULT_DB, help=f"Datenbank (Standard: {shown})")
-    p.add_argument("--version", action="version", version=f"data-black {__version__}")
+    p.add_argument("--version", action="version", version=f"DiB (Data in Black) {__version__} – Befehl: data-black")
     sub = p.add_subparsers(metavar="BEFEHL")
 
     # ------------------------------------------------------------------ Begriffe

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="data-black – Private Daten schwärzen, lokal, bevor die KI sie sieht" width="800">
+  <img src="assets/banner.png" alt="DiB – Data in Black – Private Daten schwärzen, lokal, bevor die KI sie sieht" width="800">
 </p>
 
 <p align="center">
@@ -7,6 +7,8 @@
   Damit Steuerunterlagen, Verträge &amp; Co. gefahrlos an ChatGPT, Claude &amp; Co. gehen können.<br>
   <sub>Local, automatic redaction of personal data in PDFs and images before sharing them with AI tools (German UI).</sub>
 </p>
+
+<p align="center"><sub>DiB = <b>D</b>ata <b>i</b>n <b>B</b>lack · Befehl im Terminal: <code>data-black</code></sub></p>
 
 ---
 
@@ -27,7 +29,7 @@
 ## Warum?
 
 KI-Assistenten sind großartig für Steuererklärung, Nebenkostenabrechnung oder Vertragsfragen – aber die
-Dokumente dafür strotzen vor Namen, Adressen, IBANs und Steuer-IDs. **data-black** entfernt diese Daten,
+Dokumente dafür strotzen vor Namen, Adressen, IBANs und Steuer-IDs. **DiB** entfernt diese Daten,
 *bevor* irgendetwas deinen Rechner verlässt:
 
 - 🗂️ **Eigene Begriffs-Datenbank** – Namen, Adresse, Geburtsdatum, Vertrags- und Kundennummern …
@@ -84,14 +86,14 @@ Achte auf die Details:
 ## Installation (macOS)
 
 ```sh
-git clone <repo-url> data-black
-cd data-black
+git clone <repo-url> dib
+cd dib
 ./setup.sh
 ```
 
 `setup.sh` prüft Homebrew, installiert **Python 3.13 mit aktuellem Tk** (Fensterbibliothek) und
 **Tesseract** (OCR) inkl. Deutsch, legt die Python-Umgebung `.venv` an, lädt das deutsche **Sprachmodell** für die Namenserkennung (~60 MB, einmalig)
-und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
+und baut **`DiB.app`** im Projektordner. Die App einfach ins Dock ziehen.
 
 | Voraussetzung | |
 |---|---|
@@ -109,7 +111,7 @@ und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
 
 ## Schnellstart
 
-1. **`data-black.app`** öffnen.
+1. **`DiB.app`** öffnen.
 2. Reiter **Begriffe**: deine Daten eintragen, z. B. `Erika Mustermann; Musterstraße 12; 14.03.1985` → Enter.
 3. Reiter **Schwärzen**: Dokumente per **„Dateien hinzufügen …“** oder durch Ziehen aufs App-Symbol in die
    Inbox legen → **„Jetzt schwärzen“**.
@@ -118,7 +120,7 @@ und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
 
 ## Das Programmfenster
 
-Starten: `data-black.app` doppelklicken (oder `Begriffe.command`, oder `.venv/bin/data-black gui`).
+Starten: `DiB.app` doppelklicken (oder `Begriffe.command`, oder `.venv/bin/data-black gui`).
 
 ### Begriffe
 
@@ -176,9 +178,9 @@ Ausnahme)“** wählen. Darunter stehen **mögliche weitere Namen**, die das Spr
 nicht eindeutig genug zum automatischen Schwärzen sind (z. B. ein einzelner Vorname). Markieren und
 **„Als Begriff übernehmen“** – ab dann werden sie geschwärzt.
 
-**Dateien aufs App-Symbol ziehen:** PDFs und Bilder auf `data-black.app` im Dock oder Finder ziehen
-(oder Rechtsklick → „Öffnen mit“ → data-black) – sie werden in die Inbox kopiert, und das Programm springt
-zum Reiter „Schwärzen“. data-black wird dadurch *nicht* zum Standardprogramm für PDFs.
+**Dateien aufs App-Symbol ziehen:** PDFs und Bilder auf `DiB.app` im Dock oder Finder ziehen
+(oder Rechtsklick → „Öffnen mit“ → DiB) – sie werden in die Inbox kopiert, und das Programm springt
+zum Reiter „Schwärzen“. DiB wird dadurch *nicht* zum Standardprogramm für PDFs.
 
 **Automatisch:** Das Programm schaut alle 2 Sekunden in die Inbox und schwärzt, sobald sich dort nichts
 mehr ändert (Dateien also fertig kopiert sind). Fehlgeschlagene oder nicht unterstützte Dateien werden nicht
@@ -375,7 +377,7 @@ zurückkopieren.
 
 ## Was alles geschwärzt wird
 
-data-black schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit an die KI gehen würde:
+DiB schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit an die KI gehen würde:
 
 | Stelle | Behandlung |
 |---|---|
@@ -496,7 +498,7 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 
 | Datei | Wirkung |
 |---|---|
-| `data-black.app` | Programmfenster (ohne Terminal) – wird von `setup.sh` / `make_app.sh` gebaut |
+| `DiB.app` | Programmfenster (ohne Terminal) – wird von `setup.sh` / `make_app.sh` gebaut |
 | `Begriffe.command` | Programmfenster über das Terminal |
 | `Schwaerzen.command` | `inbox/` des Projektordners schwärzen, Ergebnis im Terminal |
 | `install_skill.sh` | Claude-Code-Skill `/schwaerzen` global einrichten |
@@ -508,7 +510,7 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 | `~/.data_black/terms.db` | Begriffe, Ausnahmen, Platzhalter-Zuordnung, Einstellungen (Ordner und Datei nur für dich lesbar) |
 | `~/.data_black/app.log` | Fehlermeldungen der Mac-App |
 | `inbox/`, `output/`, `originals/` | im Projektordner oder im gewählten Ablageordner |
-| `data-black.app` | im Projektordner (nicht im Repo, wird gebaut) |
+| `DiB.app` | im Projektordner (nicht im Repo, wird gebaut) |
 
 ## Datenschutz
 
@@ -552,7 +554,7 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 
 Stand November 2026, nach den Projektseiten (nicht selbst getestet):
 
-| Projekt | Ansatz | Was data-black davon übernommen hat | Was data-black zusätzlich bietet |
+| Projekt | Ansatz | Was DiB davon übernommen hat | Was DiB zusätzlich bietet |
 |---|---|---|---|
 | [document-anonymizer](https://github.com/JuliusScheuerer/document-anonymizer) | deutsche Muster + Presidio/spaCy, Web-Oberfläche, echte PDF-Schwärzung | Namenserkennung per spaCy, Ausweisnummer mit Prüfziffer, Straßenmuster, Prüfschritt vor dem Schwärzen, Eigenschaftstests (Hypothesis) | OCR für Scans/Fotos, echte Steuer-ID-Prüfziffer, feste Platzhalter + Rückübersetzung, Begriffs-Datenbank, Nachprüfung |
 | [GoCalma](https://github.com/kilchwein/GoCalma) | Muster + mehrsprachiges BERT + OCR, Web-App mit Prüfschritt | Prüfschritt (Vorschau) | Kontext-Muster, Mac-App, Inbox-Workflow |

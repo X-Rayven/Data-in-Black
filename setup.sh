@@ -32,4 +32,4 @@ fi
 mkdir -p inbox output originals
 ./make_app.sh
 
-echo "Fertig. Programm starten: data-black.app im Finder doppelklicken."
+echo "Fertig. Programm starten: DiB.app im Finder doppelklicken."

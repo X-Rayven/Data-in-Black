@@ -1,9 +1,10 @@
 #!/bin/zsh
-# Baut data-black.app im Projektordner – Start per Doppelklick ohne Terminal-Fenster.
+# Baut DiB.app (Data in Black) im Projektordner – Start per Doppelklick ohne Terminal-Fenster.
 # Die App startet das Programm aus diesem Ordner; wird der Ordner verschoben, einfach neu bauen.
 set -e
 cd "$(dirname "$0")"
-APP="data-black.app"
+APP="DiB.app"
+rm -rf "data-black.app"  # früherer App-Name
 
 if [[ ! -x .venv/bin/python ]]; then
   echo "Bitte zuerst ./setup.sh ausführen."
@@ -19,8 +20,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>data-black</string>
-  <key>CFBundleDisplayName</key><string>data-black</string>
+  <key>CFBundleName</key><string>DiB</string>
+  <key>CFBundleDisplayName</key><string>DiB – Data in Black</string>
   <key>CFBundleIdentifier</key><string>local.data-black</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -30,7 +31,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <!-- PDFs und Bilder aufs App-Symbol ziehen → werden in die Inbox kopiert.
-       Rang "Alternate": data-black wird dadurch nicht zum Standardprogramm für PDFs. -->
+       Rang "Alternate": DiB wird dadurch nicht zum Standardprogramm für PDFs. -->
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

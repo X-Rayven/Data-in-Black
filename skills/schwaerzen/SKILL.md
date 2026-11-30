@@ -1,10 +1,10 @@
 ---
 name: schwaerzen
-description: Startet das Programm data-black, das alle PDFs und Bilder eines Projektordners anhand der Begriffs-Datenbank des Nutzers schwärzt (Originale → _originale/). Nur auf ausdrücklichen Aufruf /schwaerzen.
+description: Startet das Programm DiB (Data in Black, Befehl data-black), das alle PDFs und Bilder eines Projektordners anhand der Begriffs-Datenbank des Nutzers schwärzt (Originale → _originale/). Nur auf ausdrücklichen Aufruf /schwaerzen.
 disable-model-invocation: true
 ---
 
-# /schwaerzen – nur das Programm data-black ausführen
+# /schwaerzen – nur das Programm DiB (data-black) ausführen
 
 Deine einzige Aufgabe: **das Programm starten und sein Ergebnis melden.** Das Programm erledigt alles –
 du verarbeitest dabei keinerlei Daten aus den Dokumenten.
@@ -30,7 +30,7 @@ geschwärzt) und Anzahlen, nie gefundene Werte. **Dann ist der Skill beendet.**
   (Read, Glob, Grep, `ls`, `cat`, `pdftotext`, Python, …) – vor **und** nach dem Programmlauf.
 - Den Ordner `_originale/` in irgendeiner Form anfassen.
 - Selbst schwärzen, prüfen, nacharbeiten oder einen anderen Weg versuchen, wenn das Programm scheitert.
-  Dann nur den Fehler melden (z. B. „data-black ist nicht eingerichtet“ → Nutzer soll `./setup.sh` ausführen).
+  Dann nur den Fehler melden (z. B. „DiB ist nicht eingerichtet“ → Nutzer soll `./setup.sh` ausführen).
 - Platzhalter wie `[NAME_1]` deuten oder echte Werte erraten.
 
 ## Ausgabe richtig melden

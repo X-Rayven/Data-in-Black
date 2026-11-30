@@ -1,7 +1,10 @@
-"""Logo und Programmsymbol: ein Dokument, dessen private Stellen geschwärzt sind.
+"""Logo und Programmsymbol „DiB – Data in Black“: zwei Agenten in Anzug und Sonnenbrille.
 
     python -m data_black.icon ZIEL.icns          Symbol für die Mac-App
     python -m data_black.icon --assets ORDNER    Logo, Banner und Symbol für das Repo
+
+Die Figuren bestehen aus einfachen Formen (``_agent``), die sowohl mit Pillow als auch als
+SVG gezeichnet werden – so sehen PNG, App-Symbol und SVG garantiert gleich aus.
 """
 
 from __future__ import annotations
@@ -13,28 +16,55 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-INK = (20, 20, 22)          # Schwärzungsbalken
+INK = (20, 20, 22)              # Schwärzungsbalken, Schrift
 PAPER = (250, 249, 245)
-LINE = (178, 178, 172)      # normaler Text
-MARKER = (255, 200, 40)     # gefunden
-BG_TOP, BG_BOTTOM = (46, 46, 52), (14, 14, 16)
+SUIT = (24, 24, 28)
+LAPEL = (44, 44, 50)
+TIE = (6, 6, 8)
+SHIRT = (250, 250, 247)
+FACE = (238, 232, 222)
+HAIR = (34, 30, 30)
+GLASSES = (4, 4, 6)
+GLINT = (150, 160, 175)
+BG_TOP, BG_BOTTOM = (255, 214, 64), (245, 176, 0)   # Gelb – die Akzentfarbe für „gefunden“
 
-# Zeilen auf dem Blatt (x0, x1, Art) im 1024er-Raster; t = Text, b = geschwärzt, m = markiert
-ROWS = [
-    (352, 610, "t"),
-    (352, 500, "b"), (522, 672, "t"),
-    (352, 672, "t"),
-    (352, 444, "t"), (466, 672, "m"),
-    (352, 672, "b"),
-    (352, 560, "t"),
-    (352, 470, "b"), (492, 640, "t"),
-]
-ROW_Y = [330, 408, 408, 486, 564, 564, 642, 720, 798, 798]
+# Fläche des Symbols im 1024er-Raster (macOS: 824er Fläche, Radius 185)
+BODY = (100, 100, 924, 924)
+RADIUS = 185
 
 
-def _scaled(k: float):
-    """Koordinaten im 1024er-Raster auf die Zeichengröße umrechnen."""
-    return lambda *v: [round(c * k) for c in v]
+def _agent(cx: float, top: float, s: float) -> list[tuple]:
+    """Formen eines Agenten: (Art, Koordinaten im 1024er-Raster, Farbe[, Radius])."""
+    def box(x0, y0, x1, y1):
+        return (cx + x0 * s, top + y0 * s, cx + x1 * s, top + y1 * s)
+
+    def pts(*xy):
+        return [(cx + x * s, top + y * s) for x, y in zip(xy[::2], xy[1::2])]
+
+    return [
+        ("rect", box(-240, 300, 240, 1200), SUIT, 150 * s),           # Anzug – reicht über den Rand hinaus
+        ("poly", pts(-95, 300, 95, 300, 0, 470), SHIRT),              # Hemd
+        ("poly", pts(-95, 300, 0, 470, -48, 520, -150, 330), LAPEL),  # Revers links
+        ("poly", pts(95, 300, 0, 470, 48, 520, 150, 330), LAPEL),     # Revers rechts
+        ("poly", pts(-24, 318, 24, 318, 36, 450, 0, 500, -36, 450), TIE),  # Krawatte
+        ("rect", box(-48, 230, 48, 315), FACE, 0),                    # Hals
+        ("ellipse", box(-114, 8, 114, 176), HAIR),                    # Haare
+        ("ellipse", box(-106, 52, 106, 276), FACE),                   # Gesicht
+        ("rect", box(-104, 118, -6, 182), GLASSES, 26 * s),           # Brille links
+        ("rect", box(6, 118, 104, 182), GLASSES, 26 * s),             # Brille rechts
+        ("rect", box(-14, 132, 14, 146), GLASSES, 0),                 # Steg
+        ("poly", pts(-86, 130, -66, 130, -88, 170, -96, 160), GLINT), # Lichtreflex
+        ("poly", pts(22, 130, 42, 130, 20, 170, 12, 160), GLINT),
+        ("rect", box(-28, 222, 28, 230), (150, 130, 120), 4 * s),     # Mund
+    ]
+
+
+# Hinterer Agent links, vorderer rechts (überlappend)
+AGENTS = [(392, 268, 0.80), (618, 236, 0.92)]
+
+
+def _shapes() -> list[tuple]:
+    return [shape for cx, top, s in AGENTS for shape in _agent(cx, top, s)]
 
 
 def _vertical_gradient(size: tuple[int, int], top, bottom) -> Image.Image:
@@ -46,113 +76,99 @@ def _vertical_gradient(size: tuple[int, int], top, bottom) -> Image.Image:
     return grad.resize((w, h))
 
 
-def _page(k: float) -> Image.Image:
-    """Das Blatt mit Zeilen, ungedreht, auf transparentem 1024er-Feld."""
-    layer = Image.new("RGBA", (round(1024 * k),) * 2, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    x0, y0, x1, y1, fold = 300, 232, 724, 872, 92
-    s = _scaled(k)
-    d.polygon(s(x0, y0, x1 - fold, y0, x1, y0 + fold, x1, y1, x0, y1), fill=PAPER)
-    d.polygon(s(x1 - fold, y0, x1 - fold, y0 + fold, x1, y0 + fold), fill=(214, 212, 204))
-    for (a, b, kind), y in zip(ROWS, ROW_Y):
-        if kind == "b":
-            d.rounded_rectangle(s(a, y - 20, b, y + 26), radius=round(8 * k), fill=INK)
-        elif kind == "m":
-            d.rounded_rectangle(s(a - 6, y - 18, b + 6, y + 24), radius=round(6 * k), fill=MARKER)
-            d.rounded_rectangle(s(a, y - 6, b, y + 12), radius=round(9 * k), fill=(120, 96, 20))
-        else:
-            d.rounded_rectangle(s(a, y - 6, b, y + 12), radius=round(9 * k), fill=LINE)
-    return layer
-
-
-def make_icon(size: int = 1024, background: bool = True) -> Image.Image:
+def make_icon(size: int = 1024) -> Image.Image:
     k = 4 * size / 1024  # in vierfacher Größe zeichnen, dann glätten
     full = round(1024 * k)
+
+    def sc(values):
+        return [round(v * k) for v in values]
+
     img = Image.new("RGBA", (full, full), (0, 0, 0, 0))
-    s = _scaled(k)
+    shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(sc((100, 116, 924, 940)), radius=round(RADIUS * k),
+                                             fill=(0, 0, 0, 110))
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18 * k)))
 
-    if background:
-        # macOS-Raster: 824er Fläche mit Radius 185 und Schatten
-        shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-        ImageDraw.Draw(shadow).rounded_rectangle(s(100, 116, 924, 940), radius=round(185 * k), fill=(0, 0, 0, 110))
-        img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(18 * k)))
-        mask = Image.new("L", img.size, 0)
-        ImageDraw.Draw(mask).rounded_rectangle(s(100, 100, 924, 924), radius=round(185 * k), fill=255)
-        img.paste(_vertical_gradient(img.size, BG_TOP, BG_BOTTOM), (0, 0), mask)
-
-    page = _page(k).rotate(6, resample=Image.BICUBIC, center=(512 * k, 552 * k))
-    page_shadow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    page_shadow.paste((0, 0, 0, 140 if background else 60), (0, 0), page.split()[3])
-    img.alpha_composite(page_shadow.filter(ImageFilter.GaussianBlur(14 * k)), (0, round(14 * k)))
-    img.alpha_composite(page)
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(sc(BODY), radius=round(RADIUS * k), fill=255)
+    scene = _vertical_gradient(img.size, BG_TOP, BG_BOTTOM).convert("RGBA")
+    d = ImageDraw.Draw(scene)
+    for kind, coords, color, *extra in _shapes():
+        if kind == "rect":
+            d.rounded_rectangle(sc(coords), radius=round(extra[0] * k), fill=color)
+        elif kind == "ellipse":
+            d.ellipse(sc(coords), fill=color)
+        else:
+            d.polygon([(x * k, y * k) for x, y in coords], fill=color)
+    img.paste(scene, (0, 0), mask)  # Figuren werden an der Symbolfläche abgeschnitten
     return img.resize((size, size), Image.LANCZOS)
 
 
 def _font(weight: str, px: int) -> ImageFont.FreeTypeFont:
-    index = {"heavy": 8, "medium": 5}[weight]
-    for path in ("/System/Library/Fonts/Avenir Next.ttc",):
-        try:
-            return ImageFont.truetype(path, px, index=index)
-        except OSError:
-            pass
-    return ImageFont.load_default(size=px)
+    index = {"heavy": 8, "medium": 5, "bold": 0}[weight]
+    try:
+        return ImageFont.truetype("/System/Library/Fonts/Avenir Next.ttc", px, index=index)
+    except OSError:
+        return ImageFont.load_default(size=px)
 
 
 def make_banner(width: int = 1600, height: int = 420) -> Image.Image:
-    """Schriftzug: 'data' + 'black' im Schwärzungsbalken, darunter der Zweck."""
+    """Schriftzug: „DiB“ groß, darunter „Data in“ + „Black“ im Schwärzungsbalken, dann der Zweck."""
     k = 2
     W, H = width * k, height * k
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle([0, 0, W - 1, H - 1], radius=36 * k, fill=PAPER + (255,))
 
-    icon = make_icon(300 * k)
+    icon = make_icon(320 * k)
     img.alpha_composite(icon, (40 * k, (H - icon.height) // 2))
 
-    x = 360 * k
-    word = _font("heavy", 150 * k)
-    d.text((x, 70 * k), "data", font=word, fill=INK)
-    x += d.textlength("data", font=word) + 14 * k
-    bar_w = d.textlength("black", font=word) + 44 * k
-    d.rounded_rectangle([x, 92 * k, x + bar_w, 250 * k], radius=16 * k, fill=INK)
-    d.text((x + 22 * k, 70 * k), "black", font=word, fill=PAPER)
-    marker_x = x + bar_w + 26 * k
-    d.rounded_rectangle([marker_x, 222 * k, marker_x + 70 * k, 250 * k], radius=8 * k, fill=MARKER)
+    x = 390 * k
+    d.text((x, 40 * k), "DiB", font=_font("heavy", 150 * k), fill=INK)
+    sub = _font("bold", 64 * k)
+    y = 222 * k
+    d.text((x + 4 * k, y), "Data in", font=sub, fill=INK)
+    bx = x + 4 * k + d.textlength("Data in ", font=sub)
+    bw = d.textlength("Black", font=sub) + 32 * k
+    d.rounded_rectangle([bx, y + 8 * k, bx + bw, y + 84 * k], radius=10 * k, fill=INK)
+    d.text((bx + 16 * k, y), "Black", font=sub, fill=PAPER)
 
-    tag = _font("medium", 44 * k)
-    d.text((364 * k, 286 * k), "Private Daten schwärzen – lokal, bevor die KI sie sieht.", font=tag,
-           fill=(90, 90, 86))
+    d.text((x + 6 * k, 324 * k), "Private Daten schwärzen – lokal, bevor die KI sie sieht.",
+           font=_font("medium", 40 * k), fill=(90, 90, 86))
     return img.resize((width, height), Image.LANCZOS)
 
 
 def icon_svg() -> str:
-    """Vektorversion des Symbols (gleiche Geometrie wie make_icon)."""
-    rows = []
-    for (a, b, kind), y in zip(ROWS, ROW_Y):
-        if kind == "b":
-            rows.append(f'<rect x="{a}" y="{y - 20}" width="{b - a}" height="46" rx="8" fill="#141416"/>')
-        elif kind == "m":
-            rows.append(f'<rect x="{a - 6}" y="{y - 18}" width="{b - a + 12}" height="42" rx="6" fill="#ffc828"/>')
-            rows.append(f'<rect x="{a}" y="{y - 6}" width="{b - a}" height="18" rx="9" fill="#786014"/>')
+    """Vektorversion des Symbols (gleiche Formen wie make_icon)."""
+    def hexcolor(c):
+        return "#%02x%02x%02x" % c
+
+    parts = []
+    for kind, coords, color, *extra in _shapes():
+        fill = hexcolor(color)
+        if kind == "rect":
+            x0, y0, x1, y1 = coords
+            parts.append(f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{x1 - x0:.1f}" height="{y1 - y0:.1f}" '
+                         f'rx="{extra[0]:.1f}" fill="{fill}"/>')
+        elif kind == "ellipse":
+            x0, y0, x1, y1 = coords
+            parts.append(f'<ellipse cx="{(x0 + x1) / 2:.1f}" cy="{(y0 + y1) / 2:.1f}" rx="{(x1 - x0) / 2:.1f}" '
+                         f'ry="{(y1 - y0) / 2:.1f}" fill="{fill}"/>')
         else:
-            rows.append(f'<rect x="{a}" y="{y - 6}" width="{b - a}" height="18" rx="9" fill="#b2b2ac"/>')
-    body = "\n      ".join(rows)
+            points = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+            parts.append(f'<polygon points="{points}" fill="{fill}"/>')
+    body = "\n      ".join(parts)
+    x0, y0, x1, y1 = BODY
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2e2e34"/><stop offset="1" stop-color="#0e0e10"/>
+      <stop offset="0" stop-color="{hexcolor(BG_TOP)}"/><stop offset="1" stop-color="{hexcolor(BG_BOTTOM)}"/>
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-opacity="0.55"/>
-    </filter>
+    <clipPath id="body"><rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="{RADIUS}"/></clipPath>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
-  <g transform="rotate(-6 512 552)" filter="url(#shadow)">
-    <path d="M300 232 H632 L724 324 V872 H300 Z" fill="#faf9f5"/>
-    <path d="M632 232 V324 H724 Z" fill="#d6d4cc"/>
-    <g>
+  <rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" rx="{RADIUS}" fill="url(#bg)"/>
+  <g clip-path="url(#body)">
       {body}
-    </g>
   </g>
 </svg>
 """

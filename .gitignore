@@ -33,6 +33,7 @@ inbox/
 output/
 originals/
 data-black.app/
+DiB.app/
 
 # Ausnahmen: erfundene Beispiele, Logo und Screenshots gehören ins Repo
 !examples/

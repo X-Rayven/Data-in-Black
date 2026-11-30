@@ -5,7 +5,7 @@
 SKILL_DIR="${0:A:h}"
 REPO="${SKILL_DIR:h:h}"
 if [[ ! -x "$REPO/.venv/bin/data-black" ]]; then
-  echo "data-black ist nicht eingerichtet – bitte im Repo ./setup.sh ausführen." >&2
+  echo "DiB (data-black) ist nicht eingerichtet – bitte im Repo ./setup.sh ausführen." >&2
   exit 1
 fi
 if [[ $# -lt 1 ]]; then

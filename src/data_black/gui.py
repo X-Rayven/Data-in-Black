@@ -172,7 +172,7 @@ class App:
             self.base = Path.cwd()
         self._matcher: Matcher | None = None
 
-        root.title("data-black")
+        root.title("DiB")
         root.geometry(self.db.setting("fenster", "920x760"))
         root.minsize(700, 560)
         root.columnconfigure(0, weight=1)
@@ -232,12 +232,12 @@ class App:
         words.pack(side="left", padx=(10, 0))
         title = ttk.Frame(words)
         title.pack(anchor="w")
-        ttk.Label(title, text="data", font=("Helvetica", 22, "bold")).pack(side="left")
-        # „black“ im Schwärzungsbalken – wie im Logo; bleibt in beiden Darstellungen schwarz/weiß
-        # 1 px grauer Rand (Rahmen-Frame), damit der Balken auch im Dunkelmodus sichtbar bleibt
+        ttk.Label(title, text="DiB", font=("Helvetica", 24, "bold")).pack(side="left")
+        ttk.Label(title, text="Data in", font=("Helvetica", 16, "bold")).pack(side="left", padx=(12, 4))
+        # „Black“ im Schwärzungsbalken; 1 px grauer Rand, damit er auch im Dunkelmodus sichtbar bleibt
         bar = tk.Frame(title, bg="#6e6e73", padx=1, pady=1)
-        bar.pack(side="left", padx=(4, 0))
-        tk.Label(bar, text=" black ", font=("Helvetica", 22, "bold"), bg="#141416", fg="#faf9f5",
+        bar.pack(side="left")
+        tk.Label(bar, text=" Black ", font=("Helvetica", 16, "bold"), bg="#141416", fg="#faf9f5",
                  padx=2, pady=0).pack()
         ttk.Label(words, text="Private Daten schwärzen – lokal, bevor die KI sie sieht.", **HINT).pack(anchor="w")
 
@@ -271,7 +271,7 @@ class App:
         self.exceptions.refresh()
         self.test.update_preview()
         n_terms, n_ex = len(self.db.all()), len(self.db.exceptions())
-        self.root.title(f"data-black {__version__} – {n_terms} Begriffe, {n_ex} Ausnahmen")
+        self.root.title(f"DiB – Data in Black {__version__} · {n_terms} Begriffe, {n_ex} Ausnahmen")
 
     def say(self, text: str) -> None:
         self.status.configure(text=text)
@@ -487,7 +487,7 @@ class TermsTab(ttk.Frame):
     def export_csv(self) -> None:
         path = filedialog.asksaveasfilename(
             parent=self, title="Begriffe sichern", defaultextension=".csv",
-            initialfile="data-black-begriffe.csv", filetypes=[("CSV", "*.csv")])
+            initialfile="DiB-begriffe.csv", filetypes=[("CSV", "*.csv")])
         if not path:
             return
         count = self.app.db.export_csv(Path(path))

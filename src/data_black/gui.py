@@ -13,7 +13,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import __version__
-from .db import DEFAULT_DB, Term, TermDB, normalize_category, restore
+from . import db as dbmod
+from .db import DEFAULT_DB, PasswordRequired, Term, TermDB, WrongPassword, normalize_category, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, bundle_text, ensure_folders, inbox_files, run_inbox, snapshot
 from .matcher import Matcher, build_matcher, local_namer, name_suggestions, with_placeholders
 from .patterns import PATTERNS_BY_NAME, iban_problem
@@ -157,10 +158,11 @@ def _set_text(widget: tk.Text, value: str) -> None:
 # =========================================================================== Fenster
 
 class App:
-    def __init__(self, root: tk.Tk, db_path: Path = DEFAULT_DB, base: Path | None = None):
+    def __init__(self, root: tk.Tk, db_path: Path = DEFAULT_DB, base: Path | None = None,
+                 db: TermDB | None = None):
         self.root = root
         self.db_path = Path(db_path)
-        self.db = TermDB(db_path)
+        self.db = db or TermDB(db_path)  # bereits entsperrte Datenbank (Passwort) oder neu öffnen
         # Ordner: ausdrücklich angegeben > zuletzt gewählt > aktueller Ordner
         saved = self.db.setting("ordner")
         if base:
@@ -197,6 +199,7 @@ class App:
         self.status = ttk.Label(bottom, text="")
         self.status.pack(side="left")
         ttk.Button(bottom, text="Beenden", command=self.quit).pack(side="right")
+        ttk.Button(bottom, text="Passwort …", command=lambda: PasswordDialog(self)).pack(side="right", padx=(0, 12))
         saved = self.db.setting("darstellung", "auto")
         label = next((k for k, v in APPEARANCES.items() if v == saved), "Automatisch")
         self.appearance = Choice(bottom, list(APPEARANCES), label, width=11,
@@ -271,7 +274,8 @@ class App:
         self.exceptions.refresh()
         self.test.update_preview()
         n_terms, n_ex = len(self.db.all()), len(self.db.exceptions())
-        self.root.title(f"DiB – Data in Black {__version__} · {n_terms} Begriffe, {n_ex} Ausnahmen")
+        lock = " · 🔒 verschlüsselt" if self.db.encrypted else ""
+        self.root.title(f"DiB – Data in Black {__version__} · {n_terms} Begriffe, {n_ex} Ausnahmen{lock}")
 
     def say(self, text: str) -> None:
         self.status.configure(text=text)
@@ -873,22 +877,19 @@ class RedactTab(ttk.Frame):
         self.copy_texts.configure(state="disabled")
         # Automatik: schon fehlgeschlagene Dateien überspringen; von Hand: alles neu versuchen.
         ignore = frozenset(self._failed) if auto else frozenset()
-        args = (self.app.base, matcher, self.app.db_path, self.with_text.get(), ignore)
+        args = (self.app.base, matcher, self.app.db, self.with_text.get(), ignore)
         threading.Thread(target=self._work, args=args, daemon=True).start()
         self.after(100, self._poll)
 
-    def _work(self, base: Path, matcher: Matcher, db_path: Path, with_text: bool,
+    def _work(self, base: Path, matcher: Matcher, db: TermDB, with_text: bool,
               ignore: frozenset) -> None:
-        # Läuft im Hintergrund – SQLite braucht dort eine eigene Verbindung.
-        db = TermDB(db_path)
+        # Läuft im Hintergrund – die Datenbank-Verbindung ist threadsicher (Sperre in TermDB).
         try:
             result = run_inbox(base, matcher, text=with_text, namer=db.placeholder, ignore=ignore,
                                on_file=lambda rel, i, n: self._events.put(("file", rel, i, n)))
             self._events.put(("done", result))
         except Exception as exc:  # pragma: no cover - unerwartete Fehler sichtbar machen
             self._events.put(("error", str(exc)))
-        finally:
-            db.close()
 
     def _poll(self) -> None:
         try:
@@ -1208,6 +1209,101 @@ class RestoreTab(ttk.Frame):
         self.app.say("Ergebnis in die Zwischenablage kopiert.")
 
 
+# =========================================================================== Passwort
+
+class PasswordDialog(tk.Toplevel):
+    """Verschlüsselung der Datenbank: Passwort festlegen, ändern, entfernen, im Schlüsselbund merken."""
+
+    def __init__(self, app: App):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Datenbank-Passwort")
+        self.transient(app.root)
+        self.resizable(False, False)
+        app.style_window(self)
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill="both", expand=True)
+        encrypted = app.db.encrypted
+        ttk.Label(body, wraplength=420, justify="left", text=(
+            "Die Datenbank ist mit einem Passwort verschlüsselt (AES-256). Auf der Festplatte liegt nur "
+            "unlesbarer Inhalt." if encrypted else
+            "Die Datenbank ist nicht verschlüsselt. Mit einem Passwort liegt auf der Festplatte nur noch "
+            "unlesbarer Inhalt – auch in Backups und Kopien.")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(body, text="Neues Passwort:").grid(row=1, column=0, sticky="w", pady=(14, 4))
+        self.first = ttk.Entry(body, show="•", width=28)
+        self.first.grid(row=1, column=1, sticky="w", pady=(14, 4))
+        ttk.Label(body, text="Wiederholen:").grid(row=2, column=0, sticky="w")
+        self.second = ttk.Entry(body, show="•", width=28)
+        self.second.grid(row=2, column=1, sticky="w")
+        self.remember = tk.BooleanVar(value=dbmod.keychain_password(app.db_path) is not None)
+        ttk.Checkbutton(body, text="Im macOS-Schlüsselbund merken (nötig für /schwaerzen in Claude Code)",
+                        variable=self.remember).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        buttons = ttk.Frame(body)
+        buttons.grid(row=4, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        ttk.Button(buttons, text="Schließen", command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text="Passwort ändern" if encrypted else "Verschlüsseln",
+                   command=self.save).pack(side="right", padx=6)
+        if encrypted:
+            ttk.Button(buttons, text="Verschlüsselung entfernen …", command=self.remove).pack(side="right")
+        self.first.focus_set()
+        self.bind("<Return>", lambda _: self.save())
+        self.bind("<Escape>", lambda _: self.destroy())
+
+    def save(self) -> None:
+        first, second = self.first.get(), self.second.get()
+        if not first and self.app.db.encrypted:  # nur Schlüsselbund-Häkchen geändert
+            self._apply_keychain()
+            self.destroy()
+            return
+        if first != second:
+            messagebox.showerror("Passwort", "Die Passwörter stimmen nicht überein.", parent=self)
+            return
+        try:
+            self.app.db.set_password(first)
+        except ValueError as exc:
+            messagebox.showerror("Passwort", str(exc), parent=self)
+            return
+        self._apply_keychain()
+        self.app.data_changed()
+        self.app.say("Datenbank ist verschlüsselt.")
+        self.destroy()
+
+    def _apply_keychain(self) -> None:
+        if self.remember.get():
+            self.app.db.remember_in_keychain()
+        else:
+            dbmod.forget_password(self.app.db_path)
+
+    def remove(self) -> None:
+        if not messagebox.askyesno("Verschlüsselung entfernen?",
+                                   "Die Datenbank wird wieder als normale, lesbare Datei gespeichert.",
+                                   parent=self):
+            return
+        self.app.db.remove_password()
+        dbmod.forget_password(self.app.db_path)
+        self.app.data_changed()
+        self.app.say("Verschlüsselung entfernt.")
+        self.destroy()
+
+
+def unlock(root: tk.Tk, db_path: Path) -> TermDB | None:
+    """Datenbank öffnen – verschlüsselt und nicht im Schlüsselbund: nach dem Passwort fragen."""
+    try:
+        return TermDB(db_path)
+    except PasswordRequired:
+        pass
+    prompt = "Passwort der DiB-Datenbank:"
+    for _ in range(5):
+        password = simpledialog.askstring("DiB – gesperrt", prompt, show="•", parent=root)
+        if password is None:
+            return None
+        try:
+            return TermDB(db_path, password)
+        except WrongPassword:
+            prompt = "Falsches Passwort – bitte erneut eingeben:"
+    return None
+
+
 # =========================================================================== Start
 
 def _set_icon(root: tk.Tk) -> None:
@@ -1225,7 +1321,11 @@ def _set_icon(root: tk.Tk) -> None:
 def main(db_path: Path = DEFAULT_DB, base: Path | None = None) -> None:
     root = tk.Tk()
     _set_icon(root)
-    app = App(root, db_path, base)
+    db = unlock(root, Path(db_path))
+    if db is None:  # abgebrochen oder zu oft falsch
+        root.destroy()
+        return
+    app = App(root, db_path, base, db=db)
     # Beim Start per Doppelklick sonst oft hinter anderen Fenstern versteckt.
     root.lift()
     root.attributes("-topmost", True)

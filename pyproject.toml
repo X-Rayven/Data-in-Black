@@ -7,7 +7,7 @@ name = "data-black"
 version = "0.4.0"
 description = "DiB – Data in Black: automatisches Schwärzen privater Daten in PDFs und Bildern – vor der Weitergabe an KI-Systeme."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"  # sqlite3 serialize/deserialize (verschlüsselte Datenbank)
 license = "MIT"
 license-files = ["LICENSE"]
 keywords = ["schwärzen", "redaction", "pdf", "ocr", "datenschutz", "dsgvo", "steuer", "ki", "privacy"]
@@ -24,6 +24,8 @@ dependencies = [
     "pillow>=10",
     "regex>=2024.4",
     "pypdf>=4",  # zweite, unabhängige Nachprüfung der geschwärzten PDFs
+    "cryptography>=42",  # Verschlüsselung der Datenbank (AES-256-GCM)
+    "keyring>=25",  # Passwort im macOS-Schlüsselbund merken
 ]
 
 [project.optional-dependencies]

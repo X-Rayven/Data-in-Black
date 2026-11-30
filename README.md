@@ -492,6 +492,7 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 | `data-black platzhalter` | Zuordnung Platzhalter → echter Wert anzeigen |
 | `data-black platzhalter -s erika` | Zuordnung durchsuchen |
 | `data-black platzhalter --zuruecksetzen` | Zuordnung löschen (mit Rückfrage; `--ja` ohne Rückfrage) |
+| `data-black passwort status\|setzen\|entfernen\|merken\|vergessen` | [Datenbank-Verschlüsselung](#datenbank-mit-passwort-verschlüsseln) verwalten (`setzen --merken` = gleich im Schlüsselbund) |
 | `data-black gui [ORDNER]` | Programmfenster öffnen (ohne Ordner: zuletzt gewählter) |
 
 ### Exit-Codes
@@ -525,8 +526,32 @@ Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefu
 ## Datenschutz
 
 - Alles läuft lokal. Es gibt keine Netzwerkzugriffe.
-- Die Datenbank ist nur für dich lesbar, aber **unverschlüsselt**. Wer Zugriff auf deinen Benutzer hat,
-  kann sie lesen – nutze die Festplattenverschlüsselung (FileVault).
+- Die Datenbank ist nur für dich lesbar und kann **mit einem Passwort verschlüsselt** werden (siehe unten).
+
+### Datenbank mit Passwort verschlüsseln
+
+Die Datenbank enthält genau die Daten, die du schützen willst – deine Begriffe und die Zuordnung der
+Platzhalter. Mit einem Passwort liegt auf der Festplatte nur noch unlesbarer Inhalt, auch in Backups und Kopien:
+
+| | |
+|---|---|
+| Verfahren | AES-256-GCM, Schlüssel per scrypt aus dem Passwort; entschlüsselt nur im Arbeitsspeicher |
+| Einschalten | App → **„Passwort …“** → zweimal eingeben → „Verschlüsseln“ · Terminal: `data-black passwort setzen` |
+| Beim Start | die App fragt nach dem Passwort (oder holt es aus dem Schlüsselbund) |
+| Schlüsselbund | Häkchen „Im macOS-Schlüsselbund merken“ · Terminal: `data-black passwort merken` / `vergessen` |
+| Ändern / Entfernen | im selben Dialog · `data-black passwort setzen` bzw. `data-black passwort entfernen` |
+| Status | `data-black passwort status` |
+
+**Für den Skill `/schwaerzen`** muss das Passwort im Schlüsselbund liegen – Claude bekommt es so nie zu sehen.
+Ohne Schlüsselbund meldet der Skill „gesperrt“ und verändert nichts. Für Skripte geht auch die
+Umgebungsvariable `DATA_BLACK_PASSWORT`.
+
+Mehrere Programme gleichzeitig (App offen, `/schwaerzen` läuft) sind kein Problem: Vor jedem Speichern wird der
+neueste Stand geladen, eine Dateisperre verhindert, dass sich Änderungen gegenseitig überschreiben.
+
+> **Passwort vergessen = Daten weg.** Es gibt keine Hintertür. Sichere deine Begriffe zusätzlich als CSV
+> (die Sicherung ist unverschlüsselt – gut aufbewahren) oder merke das Passwort im Schlüsselbund.
+
 - CSV-Sicherungen und die Zuordnung enthalten deine privaten Daten – sicher aufbewahren, nie an eine KI geben.
 - `inbox/`, `output/`, `originals/`, eigene PDFs/Bilder und die App sind per `.gitignore` vom Repo ausgeschlossen.
 

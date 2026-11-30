@@ -1629,3 +1629,110 @@ def test_cli_only_bars(sample_pdf, tmp_path):
     main(["--db", db, "redact", str(sample_pdf), "-o", str(tmp_path / "b"), "--nur-balken"])
     assert "[NAME_1]" in all_text(tmp_path / "a" / "bescheid_geschwaerzt.pdf")
     assert "[NAME_1]" not in all_text(tmp_path / "b" / "bescheid_geschwaerzt.pdf")
+
+
+# --------------------------------------------------------------------------- Verschlüsselte Datenbank
+
+@pytest.fixture
+def no_keychain(monkeypatch):
+    """Tests dürfen nie den echten Schlüsselbund benutzen."""
+    from data_black import db as dbmod
+
+    store = {}
+    monkeypatch.setattr(dbmod, "keychain_password", lambda path: store.get(str(path)))
+    monkeypatch.setattr(dbmod, "remember_password", lambda path, pw: store.__setitem__(str(path), pw))
+    monkeypatch.setattr(dbmod, "forget_password", lambda path: store.pop(str(path), None))
+    return store
+
+
+def test_encrypted_database_roundtrip(tmp_path, no_keychain):
+    from data_black.db import PasswordRequired, WrongPassword, is_encrypted
+
+    path = tmp_path / "t.db"
+    db = TermDB(path)
+    db.add("Erika Mustermann", category="NAME")
+    db.placeholder("NAME", "begriff:1", "Erika Mustermann")
+    db.set_password("geheim-123")
+    db.add("Max Mustermann", category="NAME")
+    db.close()
+
+    raw = path.read_bytes()
+    assert is_encrypted(path) and b"Mustermann" not in raw and b"SQLite" not in raw
+    with pytest.raises(PasswordRequired):
+        TermDB(path)
+    with pytest.raises(WrongPassword):
+        TermDB(path, "falsch-falsch")
+    again = TermDB(path, "geheim-123")
+    assert sorted(t.value for t in again.all()) == ["Erika Mustermann", "Max Mustermann"]
+    assert again.placeholder_map() == {"[NAME_1]": "Erika Mustermann"}
+
+    again.set_password("neues-passwort")
+    with pytest.raises(WrongPassword):
+        TermDB(path, "geheim-123")
+    again.remove_password()
+    assert not is_encrypted(path)
+    assert len(TermDB(path).all()) == 2
+
+
+def test_encrypted_database_two_programs(tmp_path, no_keychain):
+    """Fenster und Skill gleichzeitig: keine Änderung darf verloren gehen."""
+    path = tmp_path / "t.db"
+    TermDB(path).set_password("geheim-123")
+    window, skill = TermDB(path, "geheim-123"), TermDB(path, "geheim-123")
+    window.add("Erika Mustermann", category="NAME")
+    assert [t.value for t in skill.all()] == ["Erika Mustermann"]
+    skill.placeholder("NAME", "begriff:1", "Erika Mustermann")
+    window.set_setting("fenster", "900x700")          # das Fenster schreibt danach – darf nichts überschreiben
+    assert window.placeholder_map() == {"[NAME_1]": "Erika Mustermann"}
+    assert skill.placeholder("NAME", "begriff:2", "Max") == "[NAME_2]"
+    assert TermDB(path, "geheim-123").placeholder_map() == {"[NAME_1]": "Erika Mustermann", "[NAME_2]": "Max"}
+
+
+def test_short_password_rejected(tmp_path):
+    with pytest.raises(ValueError, match="8 Zeichen"):
+        TermDB(tmp_path / "t.db").set_password("kurz")
+
+
+def test_keychain_unlocks_without_prompt(tmp_path, no_keychain):
+    from data_black import db as dbmod
+
+    path = tmp_path / "t.db"
+    TermDB(path).set_password("geheim-123")
+    dbmod.remember_password(path, "geheim-123")
+    assert TermDB(path).encrypted
+
+
+def test_cli_password_commands(tmp_path, capsys, monkeypatch, no_keychain):
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Erika Mustermann", "-k", "NAME"])
+    monkeypatch.setenv("DATA_BLACK_NEUES_PASSWORT", "geheim-123")
+    assert main(["--db", db, "passwort", "setzen"]) == 0
+    capsys.readouterr()
+    # gesperrt und ohne Terminal-Eingabe (wie im Skill): klare Meldung statt Hängen
+    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(""))
+    assert main(["--db", db, "list"]) == 1
+    assert "gesperrt" in capsys.readouterr().err
+    monkeypatch.setenv("DATA_BLACK_PASSWORT", "geheim-123")
+    assert main(["--db", db, "list"]) == 0 and "Erika Mustermann" in capsys.readouterr().out
+    assert main(["--db", db, "passwort", "merken"]) == 0
+    monkeypatch.delenv("DATA_BLACK_PASSWORT")
+    assert main(["--db", db, "list"]) == 0  # jetzt aus dem Schlüsselbund
+    assert main(["--db", db, "passwort", "entfernen"]) == 0
+    assert not __import__("data_black.db", fromlist=["x"]).is_encrypted(db)
+
+
+def test_gui_password_dialog_and_unlock(app, monkeypatch, no_keychain):
+    from data_black import gui
+
+    app.db.add("Erika Mustermann", category="NAME")
+    dialog = gui.PasswordDialog(app)
+    dialog.first.insert(0, "geheim-123")
+    dialog.second.insert(0, "geheim-123")
+    dialog.remember.set(False)
+    dialog.save()
+    assert app.db.encrypted and "verschlüsselt" in app.root.title()
+
+    answers = iter(["falsch-falsch", "geheim-123"])
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: next(answers))
+    unlocked = gui.unlock(app.root, app.db_path)
+    assert unlocked is not None and [t.value for t in unlocked.all()] == ["Erika Mustermann"]

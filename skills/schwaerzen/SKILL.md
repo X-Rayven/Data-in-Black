@@ -40,6 +40,7 @@ geschwärzt) und Anzahlen, nie gefundene Werte. **Dann ist der Skill beendet.**
 | `✓ datei` | geschwärzt, liegt wieder an ihrem Platz |
 | `⚠ …` | geschwärzt, aber bitte selbst ansehen (z. B. schlechte Scanqualität) |
 | `✗ datei` | nicht sicher schwärzbar – Original liegt nur in `_originale/` |
+| „… mit einem Passwort geschützt und gesperrt“ | Datenbank ist verschlüsselt, Passwort nicht im Schlüsselbund – **nichts** wurde verändert. Der Nutzer soll im Terminal `data-black passwort merken` ausführen oder in der App „Passwort …“ → „Im Schlüsselbund merken“. **Nie** nach dem Passwort fragen. |
 | „Keine Begriffe und keine Muster aktiv“ | Datenbank leer, **nichts** wurde verändert – erst Begriffe eintragen (App → Reiter „Begriffe“) |
 | „… waren schon geschwärzt“ | wurden übersprungen |
 

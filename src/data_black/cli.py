@@ -7,12 +7,15 @@ Exit-Codes: 0 = alles gut, 1 = Fehler (z. B. Datei fehlt), 2 = Schwärzen fehlge
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
 import sys
 import time
 from pathlib import Path
 
 from . import __version__
-from .db import DEFAULT_DB, KINDS, TermDB, restore
+from . import db as dbmod
+from .db import DEFAULT_DB, KINDS, PasswordRequired, TermDB, WrongPassword, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, write_bundle
 from .inplace import ORIGINALS_DIR, redact_folder, restore_folder
 from .matcher import build_matcher, name_suggestions
@@ -37,6 +40,35 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nAbgebrochen.", file=sys.stderr)
         return 130
+
+
+def _db(args) -> TermDB:
+    """Datenbank öffnen – verschlüsselt: Passwort aus Schlüsselbund, DATA_BLACK_PASSWORT oder Eingabe."""
+    try:
+        return TermDB(args.db)
+    except PasswordRequired:
+        password = os.environ.get("DATA_BLACK_PASSWORT")
+        if password is None:
+            if not sys.stdin.isatty():
+                raise RuntimeError(
+                    "Die Datenbank ist mit einem Passwort geschützt und gesperrt. Entweder das Passwort im "
+                    "Schlüsselbund merken (data-black passwort merken) oder DiB im Terminal/Fenster nutzen."
+                ) from None
+            password = getpass.getpass("Passwort der DiB-Datenbank: ")
+    try:
+        return TermDB(args.db, password)
+    except WrongPassword:
+        raise RuntimeError("Falsches Passwort.") from None
+
+
+def _ask_new_password() -> str:
+    password = os.environ.get("DATA_BLACK_NEUES_PASSWORT")
+    if password is not None:
+        return password
+    password = getpass.getpass("Neues Passwort (mind. 8 Zeichen): ")
+    if getpass.getpass("Wiederholen: ") != password:
+        raise ValueError("Die Passwörter stimmen nicht überein.")
+    return password
 
 
 def _dpi(value: str) -> int:
@@ -145,6 +177,13 @@ def _build_parser() -> argparse.ArgumentParser:
     ph.add_argument("--ja", action="store_true", help="Ohne Rückfrage zurücksetzen")
     ph.set_defaults(func=cmd_placeholders)
 
+    pw = sub.add_parser("passwort", help="Datenbank mit Passwort verschlüsseln, Passwort ändern oder entfernen")
+    pw.add_argument("aktion", choices=("status", "setzen", "entfernen", "merken", "vergessen"),
+                    help="setzen = verschlüsseln oder Passwort ändern, entfernen = Verschlüsselung aus, "
+                         "merken/vergessen = Passwort im macOS-Schlüsselbund (nötig für /schwaerzen)")
+    pw.add_argument("--merken", action="store_true", help="beim Setzen gleich im Schlüsselbund merken")
+    pw.set_defaults(func=cmd_password)
+
     g = sub.add_parser("gui", help="Programmfenster öffnen")
     g.add_argument("ordner", nargs="?", type=Path,
                    help=f"Ordner mit {INBOX}/, {OUTPUT}/, {ORIGINALS}/ (Standard: zuletzt gewählter Ordner)")
@@ -165,7 +204,7 @@ def _add_doc_options(p: argparse.ArgumentParser) -> None:
 # --------------------------------------------------------------------------- Begriffe
 
 def cmd_add(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     for value in args.value:
         if args.art in ("auto", "number") and (problem := iban_problem(value)):
             print(f"! {value} nicht gespeichert: {problem}")
@@ -179,7 +218,7 @@ def cmd_add(args) -> int:
 
 
 def cmd_list(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     terms = db.all()
     if args.kategorie:
         terms = [t for t in terms if t.category == args.kategorie.strip().upper()]
@@ -197,7 +236,7 @@ def cmd_list(args) -> int:
 
 
 def cmd_remove(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     for item in args.items:
         if item.isdigit():
             print(f"- [{item}] gelöscht" if db.remove(int(item)) else f"? [{item}] nicht gefunden")
@@ -212,20 +251,20 @@ def cmd_remove(args) -> int:
 
 
 def cmd_import(args) -> int:
-    added, skipped = TermDB(args.db).import_csv(args.file, args.kategorie)
+    added, skipped = _db(args).import_csv(args.file, args.kategorie)
     print(f"{added} Einträge importiert, {skipped} waren schon vorhanden.")
     return 0
 
 
 def cmd_export(args) -> int:
-    count = TermDB(args.db).export_csv(args.file)
+    count = _db(args).export_csv(args.file)
     print(f"{count} Einträge gesichert in {args.file}")
     print("Die Datei enthält deine privaten Daten – sicher aufbewahren, nicht an eine KI geben.")
     return 0
 
 
 def cmd_exception_add(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     for value in args.value:
         ex = db.add_exception(value)
         print(f"+ [{ex.id}] {ex.value}" if ex else f"= {value} ist schon vorhanden")
@@ -233,7 +272,7 @@ def cmd_exception_add(args) -> int:
 
 
 def cmd_exception_list(args) -> int:
-    exceptions = TermDB(args.db).exceptions()
+    exceptions = _db(args).exceptions()
     for ex in exceptions:
         print(f"[{ex.id}] {ex.value}")
     if not exceptions:
@@ -242,7 +281,7 @@ def cmd_exception_list(args) -> int:
 
 
 def cmd_exception_remove(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     for item in args.items:
         if item.isdigit():
             ok = db.remove_exception(int(item))
@@ -271,7 +310,7 @@ def cmd_patterns(args) -> int:
 
 def cmd_restore(args) -> int:
     text = args.file.read_text(encoding="utf-8") if args.file else sys.stdin.read()
-    restored, replaced, unknown = restore(text, TermDB(args.db).placeholder_map())
+    restored, replaced, unknown = restore(text, _db(args).placeholder_map())
     if args.out:
         args.out.write_text(restored, encoding="utf-8")
         print(f"{replaced} Platzhalter ersetzt → {args.out}", file=sys.stderr)
@@ -283,7 +322,7 @@ def cmd_restore(args) -> int:
 
 
 def cmd_placeholders(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     if args.zuruecksetzen:
         count = len(db.placeholders())
         if not args.ja:
@@ -302,6 +341,36 @@ def cmd_placeholders(args) -> int:
         print(f"{e.text:<24} {e.value}")
     if not entries:
         print("Noch keine Platzhalter vergeben." if not args.suche else "Keine passenden Einträge.")
+    return 0
+
+
+def cmd_password(args) -> int:
+    if args.aktion == "vergessen":
+        dbmod.forget_password(args.db)
+        print("Passwort aus dem Schlüsselbund entfernt.")
+        return 0
+    db = _db(args)
+    if args.aktion == "status":
+        if not db.encrypted:
+            print("Die Datenbank ist NICHT verschlüsselt.  Einschalten: data-black passwort setzen")
+        else:
+            remembered = dbmod.keychain_password(args.db) is not None
+            print("Die Datenbank ist mit einem Passwort verschlüsselt (AES-256-GCM).")
+            print("Passwort im Schlüsselbund: " + ("ja" if remembered else "nein – /schwaerzen kann sie nicht öffnen"))
+    elif args.aktion == "setzen":
+        changed = db.encrypted
+        password = _ask_new_password()
+        db.set_password(password)
+        if args.merken or (changed and dbmod.keychain_password(args.db) is not None):
+            dbmod.remember_password(args.db, password)
+        print("Passwort geändert." if changed else "Datenbank ist jetzt verschlüsselt.")
+    elif args.aktion == "entfernen":
+        db.remove_password()
+        dbmod.forget_password(args.db)
+        print("Verschlüsselung entfernt – die Datenbank ist wieder eine normale Datei.")
+    elif args.aktion == "merken":
+        db.remember_in_keychain()
+        print("Passwort im macOS-Schlüsselbund gemerkt – DiB und /schwaerzen öffnen die Datenbank jetzt ohne Nachfrage.")
     return 0
 
 
@@ -330,7 +399,7 @@ def _collect(inputs: list[Path]) -> list[Path]:
 
 
 def cmd_scan(args) -> int:
-    matcher = build_matcher(TermDB(args.db), args.muster)
+    matcher = build_matcher(_db(args), args.muster)
     found_any = False
     for path in _collect(args.inputs):
         report = process(path, matcher, None, None, ocr=args.ocr, dpi=args.dpi)
@@ -350,7 +419,7 @@ def cmd_scan(args) -> int:
 
 
 def cmd_redact(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     matcher = build_matcher(db, args.muster)
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
@@ -378,7 +447,7 @@ def cmd_redact(args) -> int:
 
 
 def cmd_inbox(args) -> int:
-    db = TermDB(args.db)
+    db = _db(args)
     matcher = build_matcher(db, args.muster)
     base = args.ordner.resolve()
     if not args.beobachten:
@@ -417,7 +486,7 @@ def cmd_folder(args) -> int:
         for rel in restored.kept:
             print(f"  ! {rel} wurde nach dem Schwärzen verändert und bleibt liegen")
         return 0
-    db = TermDB(args.db)
+    db = _db(args)
     matcher = build_matcher(db, args.muster)
     if not db.all() and args.muster != "keine":
         print("Hinweis: Die Begriffs-Datenbank ist leer – nur eingebaute Muster und Namenserkennung sind aktiv.")

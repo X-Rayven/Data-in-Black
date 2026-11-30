@@ -1515,7 +1515,7 @@ def test_gui_new_category_dark_mode_and_logo(app, monkeypatch):
 
     t = app.terms
     assert _menu_labels(t.category.menu)[-1] == gui.NEW_CATEGORY
-    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: "Krankenkasse alt")
+    monkeypatch.setattr(gui, "ask_text", lambda *a, **k: "Krankenkasse alt")
     t.category.ask_new()
     assert t.category.get() == "KRANKENKASSE_ALT"
     t.input.insert("1.0", "AOK Musterstadt")
@@ -1733,7 +1733,7 @@ def test_gui_password_dialog_and_unlock(app, monkeypatch, no_keychain):
     assert app.db.encrypted and "verschlüsselt" in app.root.title()
 
     answers = iter(["falsch-falsch", "geheim-123"])
-    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: next(answers))
+    monkeypatch.setattr(gui, "ask_text", lambda *a, **k: next(answers))
     unlocked = gui.unlock(app.root, app.db_path)
     assert unlocked is not None and [t.value for t in unlocked.all()] == ["Erika Mustermann"]
 
@@ -1745,9 +1745,31 @@ def test_gui_asks_for_password_even_with_keychain(app, monkeypatch, no_keychain)
     app.db.set_password("geheim-123")
     dbmod.remember_password(app.db_path, "geheim-123")
     asked = []
-    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: asked.append(1) or "geheim-123")
+    monkeypatch.setattr(gui, "ask_text", lambda *a, **k: asked.append(1) or "geheim-123")
     assert gui.unlock(app.root, app.db_path) is not None and asked == [1]   # Standard: immer fragen
 
     gui.set_ask_on_start(app.db_path, False)
     asked.clear()
     assert gui.unlock(app.root, app.db_path) is not None and asked == []    # abgeschaltet: Schlüsselbund
+
+
+def test_ask_text_really_opens_on_this_tk(tmp_path):
+    """Regression: simpledialog stürzte unter Tk 9 ab – das Eingabefenster wird hier wirklich geöffnet."""
+    tk = pytest.importorskip("tkinter")
+    from data_black import gui
+
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Kein Display")
+
+    def fill():
+        win = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel))
+        win.ask_entry.insert(0, "geheim-123")
+        win.ask_ok()
+
+    root.after(500, fill)
+    assert gui.ask_text(root, "Test", "Passwort:", secret=True) == "geheim-123"
+    root.after(500, lambda: next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel)).destroy())
+    assert gui.ask_text(root, "Test", "Abbrechen:") is None
+    root.destroy()

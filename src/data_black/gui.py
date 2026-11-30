@@ -11,7 +11,7 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from . import __version__
 from . import db as dbmod
@@ -92,6 +92,45 @@ def _scrolled_text(parent, **kw) -> tk.Text:
     return text
 
 
+def ask_text(parent: tk.Misc, title: str, prompt: str, secret: bool = False) -> str | None:
+    """Kleines Eingabefenster – Ersatz für tkinter.simpledialog.
+
+    simpledialog ruft unter macOS ``::tk::unsupported::MacWindowStyle`` auf, das es in Tk 9
+    nicht mehr gibt – die App stürzte beim Öffnen ab. Gibt den Text zurück (None = Abbrechen).
+    """
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.resizable(False, False)
+    if parent.winfo_viewable():
+        win.transient(parent)
+    body = ttk.Frame(win, padding=16)
+    body.pack(fill="both", expand=True)
+    ttk.Label(body, text=prompt).pack(anchor="w")
+    entry = ttk.Entry(body, width=34, show="•" if secret else "")
+    entry.pack(fill="x", pady=(6, 12))
+    result: list[str | None] = [None]
+
+    def ok(_=None) -> None:
+        result[0] = entry.get()
+        win.destroy()
+
+    buttons = ttk.Frame(body)
+    buttons.pack(anchor="e")
+    ttk.Button(buttons, text="Abbrechen", command=win.destroy).pack(side="right")
+    ttk.Button(buttons, text="OK", command=ok).pack(side="right", padx=(0, 6))
+    win.bind("<Return>", ok)
+    win.bind("<Escape>", lambda _: win.destroy())
+    win.ask_entry, win.ask_ok = entry, ok  # für Tests
+    win.lift()
+    win.attributes("-topmost", True)
+    win.after(300, lambda: win.winfo_exists() and win.attributes("-topmost", False))
+    entry.focus_force()
+    win.wait_visibility()
+    win.grab_set()
+    parent.wait_window(win)
+    return result[0]
+
+
 class Choice(ttk.Frame):
     """Auswahl über ein natives Menü, optional mit Textfeld zum freien Eintippen.
 
@@ -122,8 +161,7 @@ class Choice(ttk.Frame):
             self.menu.add_command(label=NEW_CATEGORY, command=self.ask_new)
 
     def ask_new(self) -> None:
-        value = simpledialog.askstring("Neue Kategorie", "Name der Kategorie (z. B. KRANKENKASSE):",
-                                       parent=self.winfo_toplevel())
+        value = ask_text(self.winfo_toplevel(), "Neue Kategorie", "Name der Kategorie (z. B. KRANKENKASSE):")
         if value and value.strip():
             self.pick(normalize_category(value))
 
@@ -1328,7 +1366,7 @@ def unlock(root: tk.Tk, db_path: Path) -> TermDB | None:
             pass
     prompt = "Passwort der DiB-Datenbank:"
     for _ in range(5):
-        password = simpledialog.askstring("DiB – gesperrt", prompt, show="•", parent=root)
+        password = ask_text(root, "DiB – gesperrt", prompt, secret=True)
         if password is None:
             return None
         try:
@@ -1355,10 +1393,12 @@ def _set_icon(root: tk.Tk) -> None:
 def main(db_path: Path = DEFAULT_DB, base: Path | None = None) -> None:
     root = tk.Tk()
     _set_icon(root)
+    root.withdraw()  # leeres Hauptfenster während der Passwortabfrage verstecken
     db = unlock(root, Path(db_path))
     if db is None:  # abgebrochen oder zu oft falsch
         root.destroy()
         return
+    root.deiconify()
     app = App(root, db_path, base, db=db)
     # Beim Start per Doppelklick sonst oft hinter anderen Fenstern versteckt.
     root.lift()

@@ -1528,3 +1528,33 @@ def test_gui_new_category_dark_mode_and_logo(app, monkeypatch):
     app.appearance.pick("Automatisch")
     assert app.db.setting("darstellung") == "auto"
     assert app._logo is not None
+
+
+# --------------------------------------------------------------------------- IBAN beim Eintragen prüfen
+
+@pytest.mark.parametrize("entry", ["DE89 3704 0044 0532 0130 00", "DE89370400440532013000", "de89-3704-0044-0532-0130-00"])
+def test_iban_entry_any_format_finds_all_formats(entry):
+    text = "IBAN DE89 3704 0044 0532 0130 00 / DE89370400440532013000 / DE89-3704-0044-0532-0130-00"
+    assert len(Matcher(terms((entry, "IBAN"))).find(text)) == 3
+
+
+def test_iban_problem():
+    from data_black.patterns import iban_problem
+
+    assert iban_problem("DE89 3704 0044 0532 0130 00") is None
+    assert "Prüfsumme" in iban_problem("DE89 3704 0044 0532 0130 01")
+    assert "22 Zeichen" in iban_problem("DE89 3704 0044 0532 0130")
+    assert iban_problem("Erika Mustermann") is None and iban_problem("4711-0815-42") is None
+
+
+def test_cli_and_gui_reject_mistyped_iban(app, tmp_path, capsys):
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "DE89 3704 0044 0532 0130 01", "-k", "IBAN"])
+    assert "nicht gespeichert" in capsys.readouterr().out and TermDB(db).all() == []
+
+    t = app.terms
+    t.category.set("IBAN")
+    t.input.insert("1.0", "DE89 3704 0044 0532 0130 01; DE89 3704 0044 0532 0130 00")
+    t.add()
+    assert [v for _, _, v in rows(t.tree)] == ["DE89 3704 0044 0532 0130 00"]
+    assert t.input.get("1.0", "end").strip() == "DE89 3704 0044 0532 0130 01"

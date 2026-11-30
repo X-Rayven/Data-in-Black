@@ -16,7 +16,7 @@ from .db import DEFAULT_DB, KINDS, TermDB, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, write_bundle
 from .inplace import ORIGINALS_DIR, redact_folder, restore_folder
 from .matcher import build_matcher, name_suggestions
-from .patterns import PATTERNS
+from .patterns import PATTERNS, iban_problem
 from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
 
 SUFFIX = "_geschwaerzt"
@@ -165,6 +165,9 @@ def _add_doc_options(p: argparse.ArgumentParser) -> None:
 def cmd_add(args) -> int:
     db = TermDB(args.db)
     for value in args.value:
+        if args.art in ("auto", "number") and (problem := iban_problem(value)):
+            print(f"! {value} nicht gespeichert: {problem}")
+            continue
         term = db.add(value, kind=args.art, category=args.kategorie)
         if term:
             print(f"+ [{term.id}] {term.value}  ({term.kind}, {term.category})")

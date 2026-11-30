@@ -67,6 +67,25 @@ def _validate_iban(match: str) -> int:
     return 0
 
 
+_IBAN_LIKE = re.compile(r"[A-Za-z]{2}\d{2}(?:[ \-]?[A-Za-z0-9]){11,30}")
+
+
+def iban_problem(value: str) -> str | None:
+    """Für Begriffe, die wie eine IBAN aussehen: Tippfehler erkennen (sonst None).
+
+    Eine falsch eingetragene eigene IBAN wäre gefährlich – gesucht würde eine IBAN,
+    die so nirgends steht, und die echte bliebe ungeschwärzt.
+    """
+    if not _IBAN_LIKE.fullmatch(value.strip()):
+        return None
+    compact = re.sub(r"[^A-Za-z0-9]", "", value).upper()
+    if compact.startswith("DE") and len(compact) != 22:
+        return f"Deutsche IBANs haben 22 Zeichen, hier sind es {len(compact)} – Tippfehler?"
+    if not _iban_ok(compact):
+        return "Die IBAN-Prüfsumme stimmt nicht – bitte auf Tippfehler prüfen."
+    return None
+
+
 def _validate_iban_ocr(match: str) -> int:
     if valid := _validate_iban(match):
         return valid

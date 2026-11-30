@@ -16,10 +16,10 @@ from . import __version__
 from .db import DEFAULT_DB, Term, TermDB, normalize_category, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, bundle_text, ensure_folders, inbox_files, run_inbox, snapshot
 from .matcher import Matcher, build_matcher, local_namer, name_suggestions, with_placeholders
-from .patterns import PATTERNS_BY_NAME
+from .patterns import PATTERNS_BY_NAME, iban_problem
 from .redact import SUPPORTED_SUFFIXES, process
 
-DEFAULT_CATEGORIES = ["NAME", "ADRESSE", "GEBURTSDATUM", "KONTO", "VERTRAG",
+DEFAULT_CATEGORIES = ["NAME", "ADRESSE", "GEBURTSDATUM", "IBAN", "KONTO", "VERTRAG",
                       "ARBEITGEBER", "KENNZEICHEN", "PRIVAT"]
 KIND_LABELS = {"auto": "automatisch", "text": "Text", "number": "Zahlenfolge", "regex": "Regex"}
 LABEL_KINDS = {v: k for k, v in KIND_LABELS.items()}
@@ -421,6 +421,9 @@ class TermsTab(ttk.Frame):
 
         added, duplicates, failed = [], 0, []
         for value in to_add:
+            if kind in ("auto", "number") and (problem := iban_problem(value)):
+                failed.append((value, problem))
+                continue
             try:
                 term = self.app.db.add(value, kind=kind, category=category)
             except (ValueError, re.error) as exc:

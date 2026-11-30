@@ -239,7 +239,11 @@ Vorschläge: NAME, ADRESSE, GEBURTSDATUM, KONTO, VERTRAG, ARBEITGEBER, KENNZEICH
 | OCR-Verwechslungen und falsche Zeichen | – (Text ist exakt) | ✅ |
 | IBAN / Steuer-ID | nur mit gültiger Prüfziffer | auch verlesen, z. B. `DES9 3704 …` |
 
-**Tipp:** Trag auch deine **eigene IBAN** ein – dann wird sie in Scans selbst mit mehreren Lesefehlern gefunden.
+**IBANs** am besten mit der Kategorie **IBAN** eintragen – die Schreibweise ist egal: `DE89 3704 0044 0532 0130 00`,
+`DE89370400440532013000` oder mit Bindestrichen finden jeweils **alle** Schreibweisen im Dokument (auch über einen
+Zeilenumbruch und in Scans mit Lesefehlern wie `37O4`). Beim Eintragen prüft DiB die **Prüfsumme** und bei
+deutschen IBANs die **Länge (22 Zeichen)** – ein Tippfehler wird nicht gespeichert, sonst bliebe die echte IBAN
+ungeschwärzt.
 
 ## Eingebaute Muster
 

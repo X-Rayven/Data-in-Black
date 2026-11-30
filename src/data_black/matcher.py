@@ -302,13 +302,17 @@ def local_namer() -> Namer:
     return name
 
 
+def placeholder_for(match: Match, text: str, namer: Namer) -> str:
+    return namer(match.category, match.key or _normalize(match.text(text)), match.value(text))
+
+
 def with_placeholders(text: str, matches: list[Match], namer: Namer | None = None) -> str:
     """Ersetzt Treffer durch Platzhalter wie [NAME_1] – gleicher Begriff, gleicher Platzhalter."""
     namer = namer or local_namer()
     out, pos = [], 0
     for m in matches:
         out.append(text[pos:m.start])
-        out.append(namer(m.category, m.key or _normalize(m.text(text)), m.value(text)))
+        out.append(placeholder_for(m, text, namer))
         pos = m.end
     out.append(text[pos:])
     return "".join(out)

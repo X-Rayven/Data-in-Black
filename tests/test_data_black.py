@@ -131,7 +131,7 @@ def test_redaction_rect_does_not_eat_neighbours(tmp_path):
     doc.new_page().insert_text((50, 72), "A-4711-B 9999", fontsize=11)
     src = tmp_path / "n.pdf"
     doc.save(src)
-    process(src, Matcher(terms(("4711", "X"))), tmp_path / "o.pdf", None)
+    process(src, Matcher(terms(("4711", "X"))), tmp_path / "o.pdf", None, labels=False)
     text = all_text(tmp_path / "o.pdf")
     assert "4711" not in text
     assert text.split() == ["A-", "-B", "9999"]  # Lücke statt Ziffern, Nachbarn bleiben
@@ -1558,3 +1558,74 @@ def test_cli_and_gui_reject_mistyped_iban(app, tmp_path, capsys):
     t.add()
     assert [v for _, _, v in rows(t.tree)] == ["DE89 3704 0044 0532 0130 00"]
     assert t.input.get("1.0", "end").strip() == "DE89 3704 0044 0532 0130 01"
+
+
+
+# --------------------------------------------------------------------------- Platzhalter in den Balken
+
+def test_bars_carry_the_same_placeholder_as_the_ki_text(tmp_path):
+    db = TermDB(tmp_path / "t.db")
+    db.add("Erika Mustermann", category="NAME")
+    db.add("Max Mustermann", category="NAME")
+    doc = pymupdf.open()
+    for text in ("Antrag von Erika Mustermann und Max Mustermann", "Seite 2: Erika Mustermann"):
+        doc.new_page().insert_text((50, 72), text, fontsize=11)
+    doc.save(tmp_path / "in.pdf")
+    from data_black.matcher import build_matcher
+
+    report = process(tmp_path / "in.pdf", build_matcher(db, "keine"), tmp_path / "out.pdf", tmp_path / "out.txt",
+                     namer=db.placeholder)
+    assert report.ok
+    with pymupdf.open(tmp_path / "out.pdf") as out:
+        page1, page2 = out[0].get_text(), out[1].get_text()
+    erika = next(p.text for p in db.placeholders() if p.value == "Erika Mustermann")
+    assert erika in page1 and erika in page2 and "Mustermann" not in page1 + page2
+    assert erika in (tmp_path / "out.txt").read_text()
+
+
+def test_placeholders_consistent_across_pages_without_database(tmp_path):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "Max Mustermann", fontsize=11)
+    doc.new_page().insert_text((50, 72), "Erika Musterfrau und Max Mustermann", fontsize=11)
+    doc.save(tmp_path / "in.pdf")
+    m = Matcher(terms(("Erika Musterfrau", "NAME"), ("Max Mustermann", "NAME")))
+    process(tmp_path / "in.pdf", m, tmp_path / "out.pdf", tmp_path / "out.txt")
+    text = (tmp_path / "out.txt").read_text()
+    assert text.count("[NAME_1]") == 2 and "[NAME_2]" in text  # Max ist auf beiden Seiten [NAME_1]
+
+
+def test_only_bars_option(sample_pdf, tmp_path):
+    process(sample_pdf, Matcher(terms(("Max Mustermann", "NAME"))), tmp_path / "o.pdf", None, labels=False)
+    assert "[NAME_1]" not in all_text(tmp_path / "o.pdf")
+
+
+@needs_tesseract
+def test_image_bars_are_labelled(tmp_path):
+    src = _render(["Herrn Max Mustermann", "Betrag 1.234,56 EUR"], tmp_path / "foto.png")
+    process(src, Matcher(terms(("Max Mustermann", "NAME"))), tmp_path / "o.png", None)
+    img = Image.open(tmp_path / "o.png").convert("L")
+    dark = [p for p in img.getdata() if p < 40]
+    light_in_bar = sum(1 for x in range(img.width) for y in range(60, 110) if img.getpixel((x, y)) > 200
+                       and any(img.getpixel((xx, y)) < 40 for xx in (max(0, x - 15), min(img.width - 1, x + 15))))
+    assert dark and light_in_bar > 0  # weiße Schrift im schwarzen Balken
+
+
+def test_long_placeholder_fits_narrow_bar(tmp_path):
+    """Regression: PyMuPDF verwarf knapp nicht passende Beschriftungen stillschweigend."""
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "Versichertennummer: A123456780 Ende", fontsize=11)
+    doc.save(tmp_path / "in.pdf")
+    from data_black.patterns import PATTERNS_BY_NAME
+
+    process(tmp_path / "in.pdf", Matcher([], [PATTERNS_BY_NAME["versichertennummer"]]), tmp_path / "out.pdf", None)
+    text = all_text(tmp_path / "out.pdf")
+    assert "[VERSICHERTENNUMMER_1]" in text and "A123456780" not in text and "Ende" in text
+
+
+def test_cli_only_bars(sample_pdf, tmp_path):
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Max Mustermann", "-k", "NAME"])
+    main(["--db", db, "redact", str(sample_pdf), "-o", str(tmp_path / "a")])
+    main(["--db", db, "redact", str(sample_pdf), "-o", str(tmp_path / "b"), "--nur-balken"])
+    assert "[NAME_1]" in all_text(tmp_path / "a" / "bescheid_geschwaerzt.pdf")
+    assert "[NAME_1]" not in all_text(tmp_path / "b" / "bescheid_geschwaerzt.pdf")

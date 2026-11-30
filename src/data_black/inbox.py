@@ -50,7 +50,8 @@ def snapshot(base: Path) -> dict[Path, tuple[int, float]]:
 
 
 def run_inbox(base: Path, matcher: Matcher, text: bool = True, ocr: str = "auto", dpi: int = 300,
-              on_file=None, namer: Namer | None = None, ignore: frozenset[Path] = frozenset()) -> InboxResult:
+              on_file=None, namer: Namer | None = None, ignore: frozenset[Path] = frozenset(),
+              labels: bool = True) -> InboxResult:
     """``on_file(rel, nummer, gesamt)`` wird vor jeder Datei aufgerufen (Fortschritt).
 
     ``ignore``: Dateien, die übersprungen werden (im Beobachten-Modus: schon fehlgeschlagene).
@@ -69,7 +70,7 @@ def run_inbox(base: Path, matcher: Matcher, text: bool = True, ocr: str = "auto"
         out, text_out = _free_names(output / safe_relpath(rel, matcher, namer, output_suffix(src)), text)
         out.parent.mkdir(parents=True, exist_ok=True)
         try:
-            report = process(src, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer)
+            report = process(src, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer, labels=labels)
         except Exception as exc:
             _discard(out, text_out)
             result.failed.append((rel, str(exc)))

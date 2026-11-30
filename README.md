@@ -298,6 +298,11 @@ immer denselben Platzhalter.
 
 ## Platzhalter und Rückübersetzung
 
+- **Der Platzhalter steht auch im Balken** – weiß auf schwarz, z. B. `[NAME_1]`, im PDF und im Bild. So weiß
+  die KI auch beim Hochladen des PDFs, welcher Balken was ist, und die Rückübersetzung funktioniert genauso.
+  Die Balken behalten ihre Größe (das Layout bleibt unverändert); lange Platzhalter werden kleiner geschrieben.
+  Im PDF ist der Platzhalter echter Text – die KI liest ihn auch bei sehr kleiner Schrift. Nur Balken ohne
+  Beschriftung: Option `--nur-balken`.
 - Jeder Begriff bekommt **einen festen Platzhalter über alle Dokumente**: `[NAME_1]` ist in der
   Lohnsteuerbescheinigung dieselbe Person wie im Steuerbescheid. Werte, die ein Muster findet, bekommen
   ebenfalls einen festen Platzhalter (gleiche IBAN → gleicher Platzhalter).
@@ -461,7 +466,7 @@ Nur der Begriff pro Zeile reicht auch – die Kategorie kommt dann aus `-k`, die
 | `data-black redact datei.pdf --text` | einzelne Datei; Ergebnis daneben als `…_geschwaerzt.pdf` (+ `.txt`) |
 | `data-black redact *.pdf -o geschwaerzt/` | mehrere Dateien in einen Zielordner |
 
-Optionen für `inbox`, `ordner`, `scan` und `redact`:
+Optionen für `inbox`, `ordner`, `scan` und `redact` (`--nur-balken` nur beim Schwärzen):
 
 | Option | Wirkung |
 |---|---|
@@ -470,6 +475,7 @@ Optionen für `inbox`, `ordner`, `scan` und `redact`:
 | `--ocr always` | OCR auf jeder PDF-Seite (gründlicher, langsamer) |
 | `--ocr never` | nie OCR auf PDF-Seiten (Bilder werden weiterhin gelesen) |
 | `--dpi 300` | Auflösung für die OCR von PDF-Seiten (72–1200, Standard 300) |
+| `--nur-balken` | Balken ohne Platzhalter-Beschriftung (Standard: `[NAME_1]` usw. steht im Balken) |
 
 `scan` eignet sich auch zum **Gegenprüfen** fremd geschwärzter Dateien: Exit-Code 3 heißt „private Daten gefunden“.
 Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefunden hat, aber nicht schwärzen würde.

@@ -24,7 +24,7 @@ from typing import Callable
 import pymupdf
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from .matcher import Match, Matcher, Namer, with_placeholders
+from .matcher import Match, Matcher, Namer, local_namer, placeholder_for, with_placeholders
 
 # iPhone-Fotos: werden unter macOS mit dem eingebauten sips in JPEG umgewandelt.
 HEIC_SUFFIXES = {".heic", ".heif"}
@@ -322,9 +322,13 @@ def ocr_regions(page: pymupdf.Page, layer: TextLayer, mode: str) -> list[Rect | 
 # --------------------------------------------------------------------------- PDF
 
 def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path | None,
-                ocr: str = "auto", dpi: int = 300, namer: Namer | None = None) -> Report:
-    """Mit ``out=None`` wird nur gesucht (Probelauf), nichts geschrieben."""
+                ocr: str = "auto", dpi: int = 300, namer: Namer | None = None, labels: bool = True) -> Report:
+    """Mit ``out=None`` wird nur gesucht (Probelauf), nichts geschrieben.
+
+    ``labels``: Platzhalter wie [NAME_1] in die Balken schreiben (derselbe wie im KI-Text).
+    """
     report = Report(path, out, text_out)
+    namer = namer or local_namer()  # eine Nummerierung für das ganze Dokument
     doc = pymupdf.open(path)
     if doc.needs_pass:
         raise RuntimeError("PDF ist passwortgeschützt")
@@ -351,12 +355,7 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
                 image_texts.append(found_layers[0])
         if regions[page.number]:
             report.ocr_pages.append(page.number + 1)
-        rects: list[Rect] = []
-        for layer in layers:
-            matches = matcher.find(layer.text, layer.ocr)
-            report.add(page.number + 1, layer, matches, report.findings)
-            for m in matches:
-                rects.extend(layer.rects_for(m.start, m.end))
+        rects, tags = _redaction_rects(layers, matcher, report, page.number + 1, namer, labels)
         for r in rects:
             page.add_redact_annot(r, fill=(0, 0, 0))
         kept[page.number] = _kept_chars(layers[0], rects)
@@ -368,6 +367,8 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
             images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
             graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,  # Tabellenlinien erhalten
         )
+        for r, label in tags:  # erst nach dem Schwärzen, damit nichts die Beschriftung überdeckt
+            _write_label(page, r, label)
 
     _redact_toc(doc, matcher, report, namer)
     if out is not None:
@@ -382,6 +383,44 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
     if text_out is not None:
         text_out.write_text(_join_pages(page_texts), encoding="utf-8")
     return report
+
+
+def _redaction_rects(layers: list[TextLayer], matcher: Matcher, report: Report, page: int,
+                     namer: Namer, labels: bool) -> tuple[list[Rect], list[tuple[Rect, str]]]:
+    """Alle zu schwärzenden Rechtecke – und je Treffer eins mit seinem Platzhalter.
+
+    Mehrere OCR-Durchgänge finden dieselbe Stelle leicht versetzt; beschriftet wird sie nur einmal.
+    """
+    rects: list[Rect] = []
+    tags: list[tuple[Rect, str]] = []
+    for layer in layers:
+        matches = matcher.find(layer.text, layer.ocr)
+        report.add(page, layer, matches, report.findings)
+        for m in matches:
+            boxes = layer.rects_for(m.start, m.end)
+            rects.extend(boxes)
+            if labels and boxes and not any(_overlap(boxes[0], r) > 0.3 for r, _ in tags):
+                tags.append((boxes[0], placeholder_for(m, layer.text, namer)))
+    return rects, tags
+
+
+def _write_label(page: pymupdf.Page, rect: Rect, label: str) -> None:
+    """Weißer Platzhalter mittig im schwarzen Balken – Schrift passend verkleinert, Balken bleibt gleich groß.
+
+    Passt der Text nicht, wird die Schrift schrittweise kleiner (unter 1 pt: nur Balken –
+    der KI-Text enthält den Platzhalter trotzdem).
+    """
+    r = pymupdf.Rect(rect)
+    per_point = pymupdf.get_text_length(label, fontname="helv", fontsize=1)
+    size = min(r.height * 0.7, r.width * 0.94 / per_point) if per_point else 0
+    box = pymupdf.Rect(r.x0, r.y0 + (r.height - size * 1.3) / 2, r.x1, r.y1 + size)  # vertikal mittig
+    while size >= 1:
+        shape = page.new_shape()
+        if shape.insert_textbox(box, label, fontname="helv", fontsize=size, color=(1, 1, 1),
+                                align=pymupdf.TEXT_ALIGN_CENTER) >= 0:
+            shape.commit()
+            return
+        size *= 0.9
 
 
 def _page_text(layers: list[TextLayer], image_texts: list[TextLayer], matcher: Matcher,
@@ -471,8 +510,9 @@ def independent_texts(path: Path) -> list[str]:
 # --------------------------------------------------------------------------- Bilder
 
 def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path | None,
-                  namer: Namer | None = None) -> Report:
+                  namer: Namer | None = None, labels: bool = True) -> Report:
     report = Report(path, out, text_out, ocr_pages=[1])
+    namer = namer or local_namer()
     src = Image.open(path)
     if getattr(src, "n_frames", 1) > 1:
         raise RuntimeError("Mehrseitige Bilder werden nicht unterstützt – bitte vorher in PDF umwandeln")
@@ -481,17 +521,14 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
     layers = ocr_layers(img, lambda box: box)
     _check_scan_quality(report, 1, layers[0])
     report.texts.append(layers[0].text)
-    rects: list[Rect] = []
-    for layer in layers:
-        matches = matcher.find(layer.text, layer.ocr)
-        report.add(1, layer, matches, report.findings)
-        for m in matches:
-            rects.extend(layer.rects_for(m.start, m.end))
+    rects, tags = _redaction_rects(layers, matcher, report, 1, namer, labels)
 
     if out is not None:
         draw = ImageDraw.Draw(img)
         for r in rects:
             draw.rectangle(r, fill=0)
+        for r, label in tags:
+            _draw_label(draw, r, label, "white" if img.mode == "RGB" else 255)
         # Ohne exif=/pnginfo= schreibt Pillow keine Metadaten (GPS, Kamera, ...).
         save_kwargs = {"quality": 95} if out.suffix.lower() in (".jpg", ".jpeg") else {}
         img.save(out, **save_kwargs)
@@ -507,29 +544,43 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
 # --------------------------------------------------------------------------- Einstieg
 
 def process(path: Path, matcher: Matcher, out: Path | None, text_out: Path | None,
-            ocr: str = "auto", dpi: int = 300, namer: Namer | None = None) -> Report:
+            ocr: str = "auto", dpi: int = 300, namer: Namer | None = None, labels: bool = True) -> Report:
     """``namer`` vergibt die Platzhalter im KI-Text, z. B. TermDB.placeholder für feste Nummern.
 
     ``out`` sollte die Endung aus ``output_suffix`` haben (HEIC → .jpg, mehrseitiges TIFF → .pdf).
     """
     suffix = path.suffix.lower()
     if suffix in PDF_SUFFIXES:
-        return process_pdf(path, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer)
+        return process_pdf(path, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer, labels=labels)
     if suffix in HEIC_SUFFIXES or (suffix in TIFF_SUFFIXES and _frames(path) > 1):
         with tempfile.TemporaryDirectory() as tmp:
             if suffix in HEIC_SUFFIXES:
                 converted = _heic_to_jpeg(path, Path(tmp))
-                report = process_image(converted, matcher, out, text_out, namer=namer)
+                report = process_image(converted, matcher, out, text_out, namer=namer, labels=labels)
             else:
                 converted = Path(tmp) / "seiten.pdf"
                 with pymupdf.open(path) as pages:
                     converted.write_bytes(pages.convert_to_pdf())
-                report = process_pdf(converted, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer)
+                report = process_pdf(converted, matcher, out, text_out, ocr=ocr, dpi=dpi, namer=namer, labels=labels)
         report.path = path
         return report
     if suffix in IMAGE_SUFFIXES:
-        return process_image(path, matcher, out, text_out, namer=namer)
+        return process_image(path, matcher, out, text_out, namer=namer, labels=labels)
     raise RuntimeError(f"Nicht unterstütztes Format: {suffix}")
+
+
+def _draw_label(draw: ImageDraw.ImageDraw, rect: Rect, label: str, color) -> None:
+    """Platzhalter mittig in den Balken, Schrift passend zur Balkengröße."""
+    from PIL import ImageFont
+
+    x0, y0, x1, y1 = rect
+    size = max(1, int((y1 - y0) * 0.7))
+    font = ImageFont.load_default(size=size)
+    while size > 6 and draw.textlength(label, font=font) > (x1 - x0) * 0.94:
+        size -= 1
+        font = ImageFont.load_default(size=size)
+    if draw.textlength(label, font=font) <= (x1 - x0):
+        draw.text(((x0 + x1) / 2, (y0 + y1) / 2), label, font=font, fill=color, anchor="mm")
 
 
 def _flatten(img: Image.Image) -> Image.Image:

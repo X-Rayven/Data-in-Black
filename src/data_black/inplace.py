@@ -41,7 +41,7 @@ def candidates(folder: Path) -> list[Path]:
 
 
 def redact_folder(folder: Path, matcher: Matcher, namer: Namer | None = None, ocr: str = "auto",
-                  dpi: int = 300, on_file=None) -> FolderResult:
+                  dpi: int = 300, on_file=None, labels: bool = True) -> FolderResult:
     folder = folder.resolve()
     store = folder / ORIGINALS_DIR
     manifest = _load_manifest(store)
@@ -59,7 +59,7 @@ def redact_folder(folder: Path, matcher: Matcher, namer: Namer | None = None, oc
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / f"geschwaerzt{output_suffix(src)}"
             try:
-                report = process(src, matcher, out, None, ocr=ocr, dpi=dpi, namer=namer)
+                report = process(src, matcher, out, None, ocr=ocr, dpi=dpi, namer=namer, labels=labels)
                 reason = "" if report.ok else _reason(report)
             except Exception as exc:
                 report, reason = None, str(exc)

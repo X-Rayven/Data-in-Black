@@ -158,6 +158,8 @@ def _add_doc_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--ocr", choices=("auto", "always", "never"), default="auto",
                    help="OCR für PDF-Seiten: auto = Scans und Bilder auf Seiten, always = jede Seite, never = nie")
     p.add_argument("--dpi", type=_dpi, default=300, help="Auflösung für OCR von PDF-Seiten (Standard: 300)")
+    p.add_argument("--nur-balken", action="store_true",
+                   help="Balken ohne Platzhalter-Beschriftung (Standard: [NAME_1] usw. steht im Balken)")
 
 
 # --------------------------------------------------------------------------- Begriffe
@@ -360,7 +362,7 @@ def cmd_redact(args) -> int:
         text_out = out.with_suffix(".txt") if args.text else None
         try:
             report = process(path, matcher, out, text_out, ocr=args.ocr, dpi=args.dpi,
-                             namer=db.placeholder)
+                             namer=db.placeholder, labels=not args.nur_balken)
         except Exception as exc:
             _discard(out, text_out)
             print(f"✗ {path}: {exc}", file=sys.stderr)
@@ -419,7 +421,7 @@ def cmd_folder(args) -> int:
     matcher = build_matcher(db, args.muster)
     if not db.all() and args.muster != "keine":
         print("Hinweis: Die Begriffs-Datenbank ist leer – nur eingebaute Muster und Namenserkennung sind aktiv.")
-    result = redact_folder(folder, matcher, db.placeholder, ocr=args.ocr, dpi=args.dpi,
+    result = redact_folder(folder, matcher, db.placeholder, ocr=args.ocr, dpi=args.dpi, labels=not args.nur_balken,
                            on_file=lambda rel, i, n: print(f"… [{i}/{n}] {rel}", flush=True))
     for rel, report in result.done:
         counts = ", ".join(f"{n}× {c}" for c, n in sorted(report.counts().items())) or "keine Treffer"
@@ -436,7 +438,7 @@ def cmd_folder(args) -> int:
 def _inbox_once(args, db: TermDB, matcher, base: Path, ignore: frozenset[Path] = frozenset()) -> InboxResult:
     result = run_inbox(base, matcher, text=not args.ohne_text, ocr=args.ocr, dpi=args.dpi,
                        on_file=lambda rel, i, n: print(f"… [{i}/{n}] {rel}", flush=True),
-                       namer=db.placeholder, ignore=ignore)
+                       namer=db.placeholder, ignore=ignore, labels=not args.nur_balken)
     for report in result.done:
         counts = ", ".join(f"{n}× {c}" for c, n in sorted(report.counts().items())) or "keine Treffer"
         print(f"✓ {report.path}: {counts}")

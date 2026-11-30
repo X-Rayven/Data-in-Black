@@ -192,6 +192,18 @@ def build_matcher(db: TermDB, patterns: str = "alle") -> Matcher:
     return Matcher(terms, selected, [e.value for e in db.exceptions()])
 
 
+def name_suggestions(texts: list[str], matcher: Matcher) -> list[str]:
+    """Mögliche Namen laut Sprachmodell, die (noch) nicht geschwärzt würden – zum Prüfen."""
+    from . import ner
+
+    found: list[str] = []
+    for text in texts:
+        for name in ner.suggestions(text):
+            if name not in found and not matcher.find(name):
+                found.append(name)
+    return found
+
+
 class Matcher:
     def __init__(self, terms: Iterable[Term], patterns: Iterable[Pattern] = (),
                  exceptions: Iterable[str] = ()):

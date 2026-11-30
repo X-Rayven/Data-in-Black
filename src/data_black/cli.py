@@ -14,7 +14,7 @@ from pathlib import Path
 from . import __version__
 from .db import DEFAULT_DB, KINDS, TermDB, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, write_bundle
-from .matcher import build_matcher
+from .matcher import build_matcher, name_suggestions
 from .patterns import PATTERNS
 from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
 
@@ -245,8 +245,11 @@ def cmd_exception_remove(args) -> int:
 
 
 def cmd_patterns(args) -> int:
+    from . import ner
+
     for p in PATTERNS:
-        print(f"{p.name:<19} [{p.category}]  {p.description}")
+        missing = "  (nicht installiert – siehe README)" if p.name == "namen_ki" and not ner.available() else ""
+        print(f"{p.name:<19} [{p.category}]  {p.description}{missing}")
     print("\nAuswahl beim Schwärzen: --muster alle | keine | name1,name2,…")
     return 0
 
@@ -327,6 +330,8 @@ def cmd_scan(args) -> int:
             print(f"  ⚠ {w}")
         if not report.findings:
             print("  keine Treffer")
+        if hints := name_suggestions(report.texts, matcher):
+            print(f"  ? mögliche weitere Namen (nicht geschwärzt): {', '.join(hints)}")
         found_any = found_any or bool(report.findings)
     return FOUND if found_any else 0
 

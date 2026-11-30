@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
+from .ner import NamePattern
+
 
 @dataclass(frozen=True)
 class Pattern:
@@ -114,8 +116,28 @@ _ID_VALUE = (r"(?:[A-Z]{1,4} (?=[A-Z0-9\-/.]*\d))?"   # Präfix wie "AB 123456"
              r"(?:[ ](?=[A-Z0-9\-/.]*\d)[A-Z0-9][A-Z0-9\-/.]*){0,3}")
 _DATE_VALUE = (r"\d{1,2}\s?\.\s?\d{1,2}\s?\.\s?(?:\d{4}|\d{2})(?!\d)"
                r"|\d{1,2}\.?\s*(?:jan|feb|m(?:ä|ae|a)r|apr|mai|jun|jul|aug|sep|okt|nov|dez)[a-zä]*\.?\s+\d{4}")
+# Ein bis vier Namenswörter auf derselben Zeile ("Erika Mustermann", "Mustermann, Erika").
+_NAME_VALUE = (r"[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)*"
+               r"(?:,?[ ](?:(?:von|van|de|zu|der|den)[ ])*[A-ZÄÖÜ][a-zäöüß]+(?:-[A-ZÄÖÜ][a-zäöüß]+)*){0,3}")
 _PLATE_VALUE = r"[A-ZÄÖÜ]{1,3}[ -][A-Z]{1,2}[ -]?\d{1,4}[EH]?(?!\w)"
 _NR = r"[\s-]?(?:nummer|nr\.?)"
+
+
+def id_card_ok(raw: str) -> bool:
+    """Prüfziffer von Personalausweis/Reisepass (ICAO 9303: Gewichte 7, 3, 1; A=10 … Z=35)."""
+    code = raw.strip().upper()
+    if len(code) != 10 or not code[9].isdigit():
+        return False
+    total = sum((int(c) if c.isdigit() else ord(c) - 55) * (7, 3, 1)[i % 3] for i, c in enumerate(code[:9]))
+    return total % 10 == int(code[9])
+
+
+def _id_card(value: str) -> int:
+    # 10 Zeichen (mit Prüfziffer, z. B. aus der maschinenlesbaren Zone): Prüfziffer muss stimmen.
+    # 9 Zeichen: so steht die Nummer vorn auf dem Ausweis – dann reicht die Beschriftung.
+    if len(value) == 10:
+        return 10 if id_card_ok(value) else 0
+    return len(value) if len(value) == 9 else 0
 
 
 def _id_value(value: str) -> int:
@@ -169,13 +191,32 @@ PATTERNS: list[Pattern] = [
         _accept_if(lambda s: 7 <= len(_digits(s)) <= 15),
     ),
     Pattern(
+        "strasse", "ADRESSE", "Straße mit Hausnummer (…straße, …str., …weg, …allee, …platz, … 12a)",
+        re.compile(r"(?<!\w)[A-ZÄÖÜ][a-zäöüß]*(?:-[A-ZÄÖÜ]?[a-zäöüß]+)*"
+                   r"-?(?i:straße|strasse|str\.|weg|allee|platz|ring|gasse|damm|ufer|chaussee|steig|stieg|pfad)"
+                   r"[ ]+\d{1,4}[ ]?[a-zA-Z]?(?!\w)"),
+    ),
+    Pattern(
         "kreditkarte", "KREDITKARTE", "Kreditkartennummern (Luhn-Prüfung)",
         re.compile(r"(?<![\d,.])(?:\d[ -]?){12,18}\d(?![\d]|,\d)"),
         _accept_if(lambda s: 13 <= len(_digits(s)) <= 19 and _luhn_ok(s)),
     ),
 ]
 
+def _labelled_name() -> Pattern:
+    # Nur mit Doppelpunkt – "Name des Arbeitgebers" ist keine Beschriftung eines Werts.
+    # Beschriftung case-sensitiv, damit "name:" in Fließtext nicht greift.
+    label = (r"(?:Vor|Nach|Familien|Geburts)?[Nn]ame|Kontoinhaber(?:in)?|Steuerpflichtige[r]?|"
+             r"Ehegatte|Ehefrau|Ehemann|Arbeitnehmer(?:in)?|Versicherte[r]?|Antragsteller(?:in)?|"
+             r"Mieter(?:in)?|Vermieter(?:in)?|Patient(?:in)?")
+    title = r"(?:(?:Dr|Prof|Dipl)\.(?:-\w+\.)?[ \t]*)*"  # Titel bleiben stehen, nur der Name wird geschwärzt
+    rx = re.compile(rf"(?<!\w)(?:{label})[ \t]*:[ \t]*{title}(?P<wert>{_NAME_VALUE})")
+    return Pattern("name_kontext", "NAME",
+                   "Namen hinter „Name:“, „Vorname:“, „Arbeitnehmer:“, „Kontoinhaber:“ …", rx, group="wert")
+
+
 CONTEXT_PATTERNS: list[Pattern] = [
+    _labelled_name(),
     _labelled("geburtsdatum", "GEBURTSDATUM", "Datum hinter „geb.“, „geboren am“, „Geburtsdatum“",
               r"geb(?:oren)?\.?(?:\s*am)?|geburts(?:datum|tag)|geb\.-?\s?datum",
               _DATE_VALUE, None),
@@ -193,9 +234,15 @@ CONTEXT_PATTERNS: list[Pattern] = [
               rf"(?:konto|depot){_NR}|kto\.?[\s-]?nr\.?"),
     _labelled("mandatsreferenz", "MANDATSREFERENZ", "Wert hinter „Mandatsreferenz“ (SEPA-Lastschrift)",
               r"mandats[\s-]?referenz(?:nummer)?"),
+    # Ausweise verwenden keine leicht verwechselbaren Buchstaben (B, D, I, O, Q, S, U, …).
+    _labelled("ausweisnummer", "AUSWEISNUMMER",
+              "Personalausweis-/Reisepassnummer hinter „Ausweisnummer“, „Reisepass“, „Pass-Nr.“ (Prüfziffer)",
+              rf"(?:personal)?ausweis(?:{_NR})?|reisepass(?:{_NR})?|pass{_NR}|dokumentennummer",
+              r"[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8}\d?(?![A-Z0-9])", _id_card),
     _labelled("kennzeichen", "KENNZEICHEN", "Kfz-Kennzeichen hinter „Kennzeichen“, „amtl. Kennzeichen“",
               r"(?:amtl\.?\s*|kfz[\s-]?)?kennzeichen", _PLATE_VALUE, None),
 ]
 
-PATTERNS = PATTERNS + CONTEXT_PATTERNS
+# Namenserkennung per Sprachmodell – lädt spaCy erst beim ersten Gebrauch, ohne Modell inaktiv.
+PATTERNS = PATTERNS + CONTEXT_PATTERNS + [NamePattern()]
 PATTERNS_BY_NAME = {p.name: p for p in PATTERNS}

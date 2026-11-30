@@ -5,10 +5,10 @@
 --- Seite 1 ---
 Ausdruck der elektronischen Lohnsteuerbescheinigung für 2025
 Arbeitgeber
-Mustermann & Söhne GmbH, Industriestraße 5, 54321 Beispielstadt
+Mustermann & Söhne GmbH, [ADRESSE_1], 54321 Beispielstadt
 Arbeitnehmer
 Name:                     [NAME_1]
-Anschrift:                [ADRESSE_1], [ADRESSE_2]
+Anschrift:                [ADRESSE_2], [ADRESSE_3]
 Geburtsdatum:          [GEBURTSDATUM_1]
 Identifikationsnr.:    [STEUER_ID_1]
 Personalnummer:       [PERSONALNUMMER_1]
@@ -30,8 +30,8 @@ Finanzamt Musterstadt
 Steuernummer [STEUERNUMMER_1]
 Frau
 [NAME_1]
-[ADRESSE_1]
 [ADRESSE_2]
+[ADRESSE_3]
 Bescheid für 2025 über Einkommensteuer
 Festgesetzt werden: Einkommensteuer 7.402,00 EUR
 Bereits gezahlt: 8.636,56 EUR

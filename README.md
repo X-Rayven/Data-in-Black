@@ -21,7 +21,8 @@
 - [Begriffe und Suche](#begriffe-und-suche) · [Eingebaute Muster](#eingebaute-muster) · [Platzhalter](#platzhalter-und-rückübersetzung)
 - [Inbox-Workflow](#inbox-workflow) · [Was alles geschwärzt wird](#was-alles-geschwärzt-wird)
 - [Kommandozeile – alle Befehle](#kommandozeile--alle-befehle) · [Dateien und Speicherorte](#dateien-und-speicherorte)
-- [Datenschutz](#datenschutz) · [Grenzen](#grenzen--bitte-lesen) · [Fehlerbehebung](#fehlerbehebung) · [Entwicklung](#entwicklung)
+- [Datenschutz](#datenschutz) · [Grenzen](#grenzen--bitte-lesen) · [Fehlerbehebung](#fehlerbehebung)
+- [Vergleich mit ähnlichen Projekten](#vergleich-mit-ähnlichen-projekten) · [Entwicklung](#entwicklung)
 
 ## Warum?
 
@@ -32,8 +33,11 @@ Dokumente dafür strotzen vor Namen, Adressen, IBANs und Steuer-IDs. **data-blac
 - 🗂️ **Eigene Begriffs-Datenbank** – Namen, Adresse, Geburtsdatum, Vertrags- und Kundennummern …
 - 🔎 **Erkennt typische Daten automatisch**: IBAN, Steuer-ID, Steuernummer, Sozialversicherungsnummer,
   E-Mail, Telefon, Kreditkarte – mit **Prüfziffern**, damit **Beträge und Datumsangaben stehen bleiben**.
-- 🏷️ **Kontext-Erkennung**: Werte hinter Beschriftungen wie „Kundennummer:“, „Versichertennummer:“ oder
-  „geb. am“ werden geschwärzt – auch ohne Eintrag in der Datenbank.
+- 🏷️ **Kontext-Erkennung**: Werte hinter Beschriftungen wie „Name:“, „Kundennummer:“, „Ausweisnummer:“
+  oder „geb. am“ werden geschwärzt – auch ohne Eintrag in der Datenbank.
+- 🧠 **Namenserkennung per Sprachmodell** (lokal, spaCy): findet Namen, die du nie eingetragen hast –
+  „Herr Becker“, „Dr. Jens Hoffmann“. Unsichere Fälle kommen als Vorschlag, nicht blind in den Balken.
+- 👀 **Vorschau vor dem Schwärzen**: sehen, was passieren würde, Fehltreffer mit einem Klick ausnehmen.
 - ⬛ **Echte Schwärzung**: Im PDF wird der Text *entfernt*, nicht nur überdeckt. Bildpixel werden überschrieben.
 - 📷 **Scans und Handyfotos** (auch iPhone-HEIC) per OCR – mit toleranter Suche für Lesefehler.
 - 🧾 **KI-Text mit Platzhaltern**: `Herrn [NAME_1], IBAN [IBAN_1]` – fest über alle Dokumente.
@@ -49,6 +53,8 @@ Ein Fenster mit fünf Reitern – als Mac-App ohne Terminal startbar.
 | ![Begriffe](assets/screenshots/1-begriffe.png) | ![Testen](assets/screenshots/2-testen.png) |
 | **Schwärzen** | **Rückübersetzen** |
 | ![Schwärzen](assets/screenshots/3-schwaerzen.png) | ![Rückübersetzen](assets/screenshots/4-rueckuebersetzen.png) |
+| **Vorschau** (im Reiter Schwärzen) | |
+| ![Vorschau](assets/screenshots/5-vorschau.png) | |
 
 ## Beispiele
 
@@ -84,7 +90,8 @@ cd data-black
 ```
 
 `setup.sh` prüft Homebrew und Python, installiert **Tesseract** (OCR) inkl. Deutsch, legt die
-Python-Umgebung `.venv` an und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
+Python-Umgebung `.venv` an, lädt das deutsche **Sprachmodell** für die Namenserkennung (~60 MB, einmalig)
+und baut **`data-black.app`** im Projektordner. Die App einfach ins Dock ziehen.
 
 | Voraussetzung | |
 |---|---|
@@ -94,8 +101,10 @@ Python-Umgebung `.venv` an und baut **`data-black.app`** im Projektordner. Die A
 
 - **Aktualisieren:** `git pull && ./setup.sh`
 - **Projektordner verschoben?** App neu bauen: `./make_app.sh`
-- **Linux:** alles außer App, HEIC und Dock-Funktionen – `pip install -e .`, Tesseract mit Deutsch
-  (`apt install tesseract-ocr tesseract-ocr-deu`), dann `data-black gui`.
+- **Linux:** alles außer App, HEIC und Dock-Funktionen – `pip install -e '.[ki]'`, Tesseract mit Deutsch
+  (`apt install tesseract-ocr tesseract-ocr-deu`), `python -m spacy download de_core_news_md`,
+  dann `data-black gui`.
+- **Ohne Namenserkennung:** einfach `pip install -e .` – alles andere funktioniert unverändert.
 - **Deinstallieren:** Projektordner löschen; deine Daten liegen in `~/.data_black/` (siehe [Speicherorte](#dateien-und-speicherorte)).
 
 ## Schnellstart
@@ -153,11 +162,18 @@ Ideal, um neue Begriffe oder Ausnahmen auszuprobieren, ohne ein Dokument zu vera
 | **Dateien hinzufügen …** | *kopiert* PDFs und Bilder in die Inbox (das Original bleibt, wo es war) |
 | **Automatisch** | schwärzt neue Dateien in der Inbox selbstständig (siehe unten) |
 | **KI-Text (.txt) erzeugen** | legt zu jeder Datei eine `.txt` mit Platzhaltern an |
+| **Vorschau …** | zeigt, was geschwärzt würde – ohne etwas zu schreiben (siehe unten) |
 | **Jetzt schwärzen** | verarbeitet die Inbox, mit Fortschrittsanzeige |
 | **Ergebnisliste** | ✓ fertig · ⚠ bitte selbst ansehen · ✗ fehlgeschlagen · – nicht unterstützt |
 | Klick / Doppelklick | Klick zeigt das ganze Ergebnis, Doppelklick öffnet die Datei |
 | **Im Finder zeigen** | markiert die ausgewählte Datei im Finder |
 | **KI-Texte kopieren** | alle KI-Texte des letzten Durchlaufs in die Zwischenablage – zum Einfügen in den Chat |
+
+**Vorschau:** liest alle Inbox-Dateien und listet jede Stelle, die geschwärzt würde – mit Datei, Seite,
+Kategorie und Begründung. Nichts wird verändert. Einen Fehltreffer markieren und **„Nicht schwärzen (als
+Ausnahme)“** wählen. Darunter stehen **mögliche weitere Namen**, die das Sprachmodell gefunden hat, die aber
+nicht eindeutig genug zum automatischen Schwärzen sind (z. B. ein einzelner Vorname). Markieren und
+**„Als Begriff übernehmen“** – ab dann werden sie geschwärzt.
 
 **Dateien aufs App-Symbol ziehen:** PDFs und Bilder auf `data-black.app` im Dock oder Finder ziehen
 (oder Rechtsklick → „Öffnen mit“ → data-black) – sie werden in die Inbox kopiert, und das Programm springt
@@ -233,6 +249,7 @@ Alle Muster sind standardmäßig aktiv. Anzeigen: `data-black patterns`. Auswahl
 | `steuernummer` | `[STEUERNUMMER_n]` | Steuernummer | `123/456/78901` |
 | `svnr` | `[SV_NUMMER_n]` | Sozialversicherungs-/Rentenversicherungsnummer | `12 010185 M 123` |
 | `telefon` | `[TELEFON_n]` | Telefonnummern | `030 1234567`, `+49 171 1234567` |
+| `strasse` | `[ADRESSE_n]` | Straße mit Hausnummer (auch ohne Eintrag in der Datenbank) | `Lindenallee 15a`, `Karl-Marx-Straße 7` |
 | `kreditkarte` | `[KREDITKARTE_n]` | Kreditkartennummern (Luhn-Prüfung) | `4111 1111 1111 1111` |
 
 **Kontext-Muster** – geschwärzt wird nur der *Wert* hinter der Beschriftung, die Beschriftung bleibt für die
@@ -240,6 +257,7 @@ KI lesbar. Der Wert muss mindestens 3 Ziffern enthalten („Nr. 1“ oder „sie
 
 | Name | Platzhalter | Beschriftungen | Beispiel |
 |---|---|---|---|
+| `name_kontext` | `[NAME_n]` | Name:, Vorname:, Arbeitnehmer:, Kontoinhaber:, Steuerpflichtiger: … (mit Doppelpunkt; Titel bleiben stehen) | `Name: Erika Mustermann` |
 | `geburtsdatum` | `[GEBURTSDATUM_n]` | geb., geboren (am), Geburtsdatum, Geburtstag | `geb. am 14.03.1985` |
 | `kundennummer` | `[KUNDENNUMMER_n]` | Kundennummer, Kunden-Nr., Kd.-Nr. | `Kd.-Nr.: 98765` |
 | `vertragsnummer` | `[VERTRAGSNUMMER_n]` | Vertrags-, Versicherungsschein-, Policen-Nr. | `Policen-Nr. 55 123 456` |
@@ -247,7 +265,24 @@ KI lesbar. Der Wert muss mindestens 3 Ziffern enthalten („Nr. 1“ oder „sie
 | `versichertennummer` | `[VERSICHERTENNUMMER_n]` | Versicherten-, Mitgliedsnummer, KVNR | `KVNR: A123456780` |
 | `kontonummer` | `[KONTONUMMER_n]` | Konto-, Depotnummer, Kto.-Nr. | `Depotnummer 987 654 321` |
 | `mandatsreferenz` | `[MANDATSREFERENZ_n]` | Mandatsreferenz (SEPA) | `Mandatsreferenz: MR-2025-004711` |
+| `ausweisnummer` | `[AUSWEISNUMMER_n]` | Ausweisnummer, Personalausweis, Reisepass, Pass-Nr. – mit Prüfziffer (ICAO) | `Ausweisnummer: T220001293` |
 | `kennzeichen` | `[KENNZEICHEN_n]` | Kennzeichen, amtl./Kfz-Kennzeichen | `amtl. Kennzeichen: M-AB 1234` |
+
+**Namenserkennung per Sprachmodell** – `namen_ki`, Platzhalter `[NAME_n]`:
+
+Ein lokales deutsches Sprachmodell ([spaCy](https://spacy.io) `de_core_news_md`) erkennt Personennamen im
+Fließtext. Weil es sich auch irrt (es hält z. B. „Bruttoarbeitslohn“ für eine Person), wird nur automatisch
+geschwärzt, was eindeutig ist:
+
+| Fund | Behandlung |
+|---|---|
+| zwei oder mehr Namenswörter: „Thomas Becker“, „Sabine Becker-Wolff“ | wird geschwärzt |
+| ein Namenswort nach Anrede/Titel: „Herr Becker“, „Frau Dr. Wolff“ | wird geschwärzt |
+| ein einzelnes Wort ohne Anrede: „Lena“ | nur **Vorschlag** (Vorschau, `scan`) |
+| Fachbegriffe (…lohn, …steuer, …nummer, …ung …) | wird ignoriert |
+
+Ist das Modell nicht installiert, fehlt nur diese Erkennung – `data-black patterns` zeigt dann
+„nicht installiert“. Abschalten: `--muster` ohne `namen_ki` angeben.
 
 Findet ein Datenbank-Begriff und ein Muster dieselbe Stelle, gewinnt der Begriff – so bekommt ein Wert
 immer denselben Platzhalter.
@@ -273,7 +308,8 @@ data-black/
 ```
 
 - Ein Original wandert **nur bei Erfolg** nach `originals/`. Was in `inbox/` liegen bleibt, ist nicht fertig.
-- **Sicherheitsnetz:** Jede Datei wird nach dem Schwärzen **erneut durchsucht**. Findet sich noch etwas, oder
+- **Sicherheitsnetz:** Jede Datei wird nach dem Schwärzen **erneut durchsucht** – mit PyMuPDF *und* zur
+  Gegenprobe mit der unabhängigen Bibliothek **pypdf**, die Text anders ausliest. Findet sich noch etwas, oder
   steht verbliebener Text nicht mehr an seiner alten Position, wird die Ausgabe verworfen und das Original
   bleibt in der Inbox (Status ✗).
 - **⚠-Hinweis** bei Scans mit OCR-Sicherheit unter 80 % oder wenn gar kein Text erkannt wurde.
@@ -376,6 +412,7 @@ Optionen für `inbox`, `scan` und `redact`:
 | `--dpi 300` | Auflösung für die OCR von PDF-Seiten (72–1200, Standard 300) |
 
 `scan` eignet sich auch zum **Gegenprüfen** fremd geschwärzter Dateien: Exit-Code 3 heißt „private Daten gefunden“.
+Zusätzlich listet `scan` **mögliche weitere Namen**, die das Sprachmodell gefunden hat, aber nicht schwärzen würde.
 `redact` verwirft eine unvollständig geschwärzte Ausgabe genau wie die Inbox; eine vorhandene
 `…_geschwaerzt`-Datei wird bei erneutem Aufruf überschrieben.
 
@@ -447,17 +484,34 @@ Optionen für `inbox`, `scan` und `redact`:
 | App startet nicht oder „nicht verifizierter Entwickler“ | einmal Rechtsklick → „Öffnen“; danach geht der Doppelklick |
 | App startet nach dem Verschieben des Projektordners nicht | `./make_app.sh` im Projektordner |
 | „Tesseract fehlt“ / OCR findet nichts | `./setup.sh` erneut ausführen (installiert Tesseract und Deutsch) |
-| Ein Name wird nicht geschwärzt | im Reiter „Testen“ prüfen; bei Scans „wie in einem Scan“ anhaken; Vor- und Nachname einzeln eintragen |
+| Ein Name wird nicht geschwärzt | im Reiter „Testen“ prüfen; bei Scans „wie in einem Scan“ anhaken; Vor- und Nachname einzeln eintragen; in der Vorschau unter „mögliche weitere Namen“ übernehmen |
+| `namen_ki … nicht installiert` | `./setup.sh` erneut ausführen (lädt das Sprachmodell) |
 | Es wird zu viel geschwärzt | Ausnahme anlegen |
 | Datei bleibt mit ✗ in der Inbox | Grund steht in der Ergebnisliste; bei „noch private Daten gefunden“ ggf. `--ocr always` versuchen |
 | ⚠ schlechte Scanqualität | Datei selbst ansehen, besser neu scannen (300 dpi, gerade, gut belichtet) |
 | Platzhalter-Nummern sollen neu beginnen | Reiter „Rückübersetzen“ → „Zuordnung zurücksetzen …“ |
 | Fehlermeldung der App | steht in `~/.data_black/app.log` |
 
+## Vergleich mit ähnlichen Projekten
+
+Stand November 2026, nach den Projektseiten (nicht selbst getestet):
+
+| Projekt | Ansatz | Was data-black davon übernommen hat | Was data-black zusätzlich bietet |
+|---|---|---|---|
+| [document-anonymizer](https://github.com/JuliusScheuerer/document-anonymizer) | deutsche Muster + Presidio/spaCy, Web-Oberfläche, echte PDF-Schwärzung | Namenserkennung per spaCy, Ausweisnummer mit Prüfziffer, Straßenmuster, Prüfschritt vor dem Schwärzen, Eigenschaftstests (Hypothesis) | OCR für Scans/Fotos, echte Steuer-ID-Prüfziffer, feste Platzhalter + Rückübersetzung, Begriffs-Datenbank, Nachprüfung |
+| [GoCalma](https://github.com/kilchwein/GoCalma) | Muster + mehrsprachiges BERT + OCR, Web-App mit Prüfschritt | Prüfschritt (Vorschau) | Kontext-Muster, Mac-App, Inbox-Workflow |
+| [LocalRedact](https://pypi.org/project/localredact/) | regelbasiert, strenge Nachprüfung mit zwei PDF-Bibliotheken | zweite Nachprüfung mit pypdf | Deutsch, OCR-Toleranz, Namenserkennung |
+| [scrubfile](https://pypi.org/project/scrubfile/) | Presidio + spaCy (Englisch), CLI, MCP-Server, Vorschau | – | deutsche Daten, Rückübersetzung |
+| [prompt-anonymizer](https://pypi.org/project/prompt-anonymizer/), PrivAiTe | Proxy zwischen Chat und KI mit Rückübersetzung | – | Dokumente statt Chat-Text |
+
+Bewusst **nicht** übernommen: Ersatz durch erfundene Namen (erschwert die Rückübersetzung), automatisches
+Schwärzen aller Modell-Treffer (zu viele Fehltreffer wie „Bruttoarbeitslohn“), Verschlüsselung der Datenbank
+mit Passwort (dafür: FileVault).
+
 ## Entwicklung
 
 ```sh
-.venv/bin/pytest                                       # Tests (Fenster-Tests brauchen einen Bildschirm)
+.venv/bin/pytest                                       # Tests inkl. Eigenschaftstests (Hypothesis)
 .venv/bin/python -m data_black.icon --assets assets    # Logo, Banner und SVG neu erzeugen
 .venv/bin/python examples/make_examples.py             # Beispiele und Vorher-nachher-Bilder neu erzeugen
 ./make_app.sh                                          # Mac-App neu bauen
@@ -467,6 +521,7 @@ Optionen für `inbox`, `scan` und `redact`:
 |---|---|
 | `matcher.py` | Suche: Begriffe, Umlaute, OCR-Toleranz, Ausnahmen, Platzhalter |
 | `patterns.py` | eingebaute Muster und Kontext-Muster |
+| `ner.py` | Namenserkennung per Sprachmodell (optional) |
 | `redact.py` | PDF/Bild schwärzen, OCR, Nachprüfung, Dateinamen |
 | `inbox.py` | Ordner-Workflow, KI-Paket |
 | `db.py` | Datenbank, Platzhalter-Zuordnung, Rückübersetzung, Einstellungen |

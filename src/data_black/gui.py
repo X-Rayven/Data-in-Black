@@ -15,9 +15,9 @@ from tkinter import filedialog, messagebox, ttk
 from . import __version__
 from .db import DEFAULT_DB, Term, TermDB, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, bundle_text, ensure_folders, inbox_files, run_inbox, snapshot
-from .matcher import Matcher, build_matcher, local_namer, with_placeholders
+from .matcher import Matcher, build_matcher, local_namer, name_suggestions, with_placeholders
 from .patterns import PATTERNS_BY_NAME
-from .redact import SUPPORTED_SUFFIXES
+from .redact import SUPPORTED_SUFFIXES, process
 
 DEFAULT_CATEGORIES = ["NAME", "ADRESSE", "GEBURTSDATUM", "KONTO", "VERTRAG",
                       "ARBEITGEBER", "KENNZEICHEN", "PRIVAT"]
@@ -130,6 +130,15 @@ class Choice(ttk.Frame):
 
     def set(self, value: str) -> None:
         self.var.set(value)
+
+
+def describe_source(source: str, matcher: Matcher) -> str:
+    """'begriff:3' → 'Begriff „Erika Mustermann“', 'muster:iban' → 'Muster: IBAN (mit Prüfsumme)'."""
+    terms = {f"begriff:{t.id}": t for t in matcher.terms}
+    if source in terms:
+        return f"Begriff „{terms[source].value}“"
+    pattern = PATTERNS_BY_NAME.get(source.removeprefix("muster:"))
+    return f"Muster: {pattern.description}" if pattern else source
 
 
 def _set_text(widget: tk.Text, value: str) -> None:
@@ -647,15 +656,10 @@ class TestTab(ttk.Frame):
         for m in matches:
             self.input.tag_add("hit", f"1.0+{m.start}c", f"1.0+{m.end}c")
 
-        terms = {f"begriff:{t.id}": t for t in matcher.terms}
         self.hits.delete(*self.hits.get_children())
         for m in matches:
-            if m.source in terms:
-                source = f"Begriff „{terms[m.source].value}“"
-            else:
-                pattern = PATTERNS_BY_NAME.get(m.source.removeprefix("muster:"))
-                source = f"Muster: {pattern.description}" if pattern else m.source
-            self.hits.insert("", "end", values=(m.category, " ".join(m.text(text).split()), source))
+            self.hits.insert("", "end", values=(m.category, " ".join(m.text(text).split()),
+                                                describe_source(m.source, matcher)))
 
         _set_text(self.output, with_placeholders(text, matches, local_namer()))
         self.summary.configure(text=f"{len(matches)} Stelle(n) würden geschwärzt." if matches
@@ -696,6 +700,8 @@ class RedactTab(ttk.Frame):
         self.waiting.pack(side="left")
         self.start = ttk.Button(run, text="Jetzt schwärzen", command=self.run)
         self.start.pack(side="right")
+        self.preview = ttk.Button(run, text="Vorschau …", command=lambda: PreviewDialog(self))
+        self.preview.pack(side="right", padx=(0, 6))
         self.with_text = self._remembered("ki_text", True)
         ttk.Checkbutton(run, text="KI-Text (.txt) erzeugen", variable=self.with_text).pack(side="right", padx=12)
         self.auto = self._remembered("automatisch", False)
@@ -780,6 +786,7 @@ class RedactTab(ttk.Frame):
         n = len(inbox_files(self.app.base)) if (self.app.base / INBOX).is_dir() else 0
         self.waiting.configure(text=f"{n} Datei(en) in der Inbox" if n else "Die Inbox ist leer")
         self.start.configure(state="normal" if n else "disabled")
+        self.preview.configure(state="normal" if n else "disabled")
 
     def _watch_inbox(self) -> None:
         # Neue Dateien in der Inbox ohne Neustart anzeigen – und im Automatik-Modus schwärzen.
@@ -923,6 +930,125 @@ class RedactTab(ttk.Frame):
         self.clipboard_clear()
         self.clipboard_append(text)
         self.app.say(f"KI-Texte von {len(self._done)} Datei(en) kopiert – nur Platzhalter, keine echten Daten.")
+
+
+class PreviewDialog(tk.Toplevel):
+    """Vorschau: was würde in den Inbox-Dateien geschwärzt? Schreibt nichts.
+
+    Fehltreffer lassen sich als Ausnahme speichern, Namens-Vorschläge des Sprachmodells
+    als Begriff übernehmen – danach mit „Jetzt schwärzen“ verarbeiten.
+    """
+
+    def __init__(self, tab: RedactTab):
+        super().__init__(tab)
+        self.tab, self.app = tab, tab.app
+        self.title("Vorschau – was würde geschwärzt?")
+        self.geometry("900x620")
+        self.transient(tab.winfo_toplevel())
+        self.done = False
+        self._events: queue.Queue = queue.Queue()
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(1, weight=3)
+        body.rowconfigure(4, weight=1)
+
+        self.status = ttk.Label(body, text="Dateien werden gelesen …")
+        self.status.grid(row=0, column=0, sticky="w", pady=(0, 6))
+        self.hits = ttk.Treeview(body, columns=("file", "page", "category", "value", "source"), show="headings")
+        for col, title, width in (("file", "Datei", 200), ("page", "S.", 40), ("category", "Kategorie", 140),
+                                  ("value", "Wird geschwärzt", 190), ("source", "Erkannt durch", 280)):
+            self.hits.heading(col, text=title)
+            self.hits.column(col, width=width, stretch=col in ("value", "source"))
+        self.hits.grid(row=1, column=0, sticky="nsew")
+        row = ttk.Frame(body)
+        row.grid(row=2, column=0, sticky="ew", pady=(6, 12))
+        ttk.Label(row, text="Fehltreffer markieren →", **HINT).pack(side="left")
+        ttk.Button(row, text="Nicht schwärzen (als Ausnahme)", command=self.exclude).pack(side="right")
+
+        ttk.Label(body, text="Mögliche weitere Namen (Sprachmodell) – werden bisher NICHT geschwärzt:").grid(
+            row=3, column=0, sticky="w")
+        self.names = ttk.Treeview(body, columns=("name",), show="headings", height=5)
+        self.names.heading("name", text="Name")
+        self.names.grid(row=4, column=0, sticky="nsew", pady=(4, 0))
+        row = ttk.Frame(body)
+        row.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        ttk.Button(row, text="Schließen", command=self.destroy).pack(side="right")
+        ttk.Button(row, text="Als Begriff übernehmen (NAME)", command=self.adopt).pack(side="right", padx=6)
+
+        try:
+            matcher = self.app.matcher()
+        except ValueError as exc:
+            self.status.configure(text=str(exc))
+            return
+        self._matcher = matcher
+        files = [f for f in inbox_files(self.app.base) if f.suffix.lower() in SUPPORTED_SUFFIXES]
+        threading.Thread(target=self._work, args=(files, matcher), daemon=True).start()
+        self.after(100, self._poll)
+
+    def _work(self, files: list[Path], matcher: Matcher) -> None:
+        texts: list[str] = []
+        for i, path in enumerate(files, 1):
+            try:
+                report = process(path, matcher, None, None)
+            except Exception as exc:  # z. B. passwortgeschützt – in der Liste anzeigen
+                self._events.put(("error", path, str(exc)))
+                continue
+            texts += report.texts
+            self._events.put(("file", path, report, i, len(files)))
+        self._events.put(("done", name_suggestions(texts, matcher)))
+
+    def _poll(self) -> None:
+        if not self.winfo_exists():
+            return
+        try:
+            while True:
+                event = self._events.get_nowait()
+                if event[0] == "file":
+                    _, path, report, i, n = event
+                    self.status.configure(text=f"Gelesen: {i} von {n} …")
+                    for f in report.findings:
+                        self.hits.insert("", "end", values=(path.name, f.page, f.category, f.value,
+                                                            describe_source(f.source, self._matcher)))
+                elif event[0] == "error":
+                    self.hits.insert("", "end", values=(event[1].name, "", "FEHLER", event[2], ""))
+                else:
+                    for name in event[1]:
+                        self.names.insert("", "end", values=(name,))
+                    n = len(self.hits.get_children())
+                    self.status.configure(text=f"{n} Stelle(n) würden geschwärzt. Nichts wurde verändert.")
+                    self.done = True
+                    return
+        except queue.Empty:
+            pass
+        self.after(100, self._poll)
+
+    def exclude(self) -> None:
+        rows = self.hits.selection()
+        values = sorted({self.hits.set(r, "value") for r in rows if self.hits.set(r, "category") != "FEHLER"})
+        if not values:
+            self.status.configure(text="Erst Fehltreffer in der oberen Liste markieren.")
+            return
+        for value in values:
+            self.app.db.add_exception(value)
+        for r in self.hits.get_children():
+            if self.hits.set(r, "value") in values:
+                self.hits.delete(r)
+        self.app.data_changed()
+        self.status.configure(text=f"{len(values)} Ausnahme(n) gespeichert – wird nicht geschwärzt.")
+
+    def adopt(self) -> None:
+        rows = self.names.selection()
+        if not rows:
+            self.status.configure(text="Erst Namen in der unteren Liste markieren.")
+            return
+        names = [self.names.set(r, "name") for r in rows]
+        for name in names:
+            self.app.db.add(name, kind="text", category="NAME")
+        self.names.delete(*rows)
+        self.app.data_changed()
+        self.status.configure(text=f"{len(names)} Name(n) als Begriff übernommen – werden ab jetzt geschwärzt.")
 
 
 # =========================================================================== Rückübersetzen

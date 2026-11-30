@@ -103,6 +103,8 @@ class Report:
     shifted: list[int] = field(default_factory=list)
     ocr_pages: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Gelesener Text je Seite (vor dem Schwärzen) – für Namens-Vorschläge in der Vorschau.
+    texts: list[str] = field(default_factory=list, repr=False)
     _seen: list = field(default_factory=list, repr=False)
 
     @property
@@ -358,6 +360,8 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
         for r in rects:
             page.add_redact_annot(r, fill=(0, 0, 0))
         kept[page.number] = _kept_chars(layers[0], rects)
+        report.texts.append("\n".join(l.text for l in [next((l for l in layers if l.text.strip()), layers[0])]
+                                       + image_texts))
         if text_out is not None:
             page_texts.append(_page_text(layers, image_texts, matcher, namer))
         page.apply_redactions(
@@ -444,6 +448,24 @@ def _verify_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
             if any(not any(abs(x - nx) < 0.6 and abs(y - ny) < 0.6 for nx, ny in now.get(c, ()))
                    for c, x, y in kept[page.number]):
                 report.shifted.append(page.number + 1)
+    # Zweite Meinung: eine unabhängige PDF-Bibliothek liest Text anders aus als PyMuPDF.
+    # Nur Datenbank-Begriffe – Muster könnten auf anders zusammengesetzten Zahlen anschlagen.
+    for number, text in enumerate(independent_texts(out), 1):
+        for m in matcher.find(text):
+            if m.source.startswith("begriff:"):
+                report.residual.append(Finding(number, m.category, m.source, m.value(text)))
+
+
+def independent_texts(path: Path) -> list[str]:
+    """Seitentexte laut pypdf (leer, wenn pypdf fehlt oder die Datei nicht lesen kann)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return []
+    try:
+        return [page.extract_text() or "" for page in PdfReader(str(path)).pages]
+    except Exception:  # pragma: no cover - beschädigte PDFs: PyMuPDF-Prüfung bleibt maßgeblich
+        return []
 
 
 # --------------------------------------------------------------------------- Bilder
@@ -458,6 +480,7 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
 
     layers = ocr_layers(img, lambda box: box)
     _check_scan_quality(report, 1, layers[0])
+    report.texts.append(layers[0].text)
     rects: list[Rect] = []
     for layer in layers:
         matches = matcher.find(layer.text, layer.ocr)

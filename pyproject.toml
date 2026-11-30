@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "data-black"
-version = "0.3.0"
+version = "0.4.0"
 description = "Automatisches Schwärzen privater Daten in PDFs und Bildern – vor der Weitergabe an KI-Systeme."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,10 +23,13 @@ dependencies = [
     "pytesseract>=0.3.10",
     "pillow>=10",
     "regex>=2024.4",
+    "pypdf>=4",  # zweite, unabhängige Nachprüfung der geschwärzten PDFs
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# Namenserkennung per Sprachmodell (zusätzlich: python -m spacy download de_core_news_md)
+ki = ["spacy>=3.7"]
+dev = ["pytest>=8", "hypothesis>=6"]
 
 [project.scripts]
 data-black = "data_black.cli:main"

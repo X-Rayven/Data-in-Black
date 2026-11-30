@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from hypothesis import given, strategies as st
 from PIL import Image, ImageDraw, ImageFont
 
 from data_black.cli import main
@@ -1278,3 +1279,147 @@ def test_gui_open_documents_and_sorting(app, sample_pdf, tmp_path):
     assert [v for _, _, v in rows(t.tree)] == ["Alpha", "Mitte", "Zeta"]
     t.sort_by("value")
     assert [v for _, _, v in rows(t.tree)] == ["Zeta", "Mitte", "Alpha"]
+
+
+# --------------------------------------------------------------------------- Runde 4: Ideen aus anderen Projekten
+
+def test_id_card_check_digit():
+    from data_black.patterns import id_card_ok
+
+    assert id_card_ok("T220001293")      # Nummer des offiziellen Musterausweises
+    assert not id_card_ok("T220001294")
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Ausweisnummer: T220001293", "T220001293"),
+    ("Personalausweis-Nr. T22000129", "T22000129"),
+])
+def test_id_card_pattern(text, value):
+    assert found([], text, patterns=PATTERNS) == [value]
+
+
+@pytest.mark.parametrize("text", ["Ausweisnummer: T220001294", "Seriennummer T220001293", "Ausweis vorhanden: ja"])
+def test_id_card_no_false_positives(text):
+    assert found([], text, patterns=PATTERNS) == []
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Name:   Erika Mustermann", "Erika Mustermann"),
+    ("Kontoinhaber: Mustermann, Erika", "Mustermann, Erika"),
+    ("Arbeitnehmer:\tDr. Erika von Mustermann", "Erika von Mustermann"),
+])
+def test_labelled_names(text, value):
+    from data_black.patterns import PATTERNS_BY_NAME
+
+    m = Matcher([], [PATTERNS_BY_NAME["name_kontext"]])
+    assert [x.text(text) for x in m.find(text)] == [value]
+
+
+def test_labelled_names_need_colon():
+    from data_black.patterns import PATTERNS_BY_NAME
+
+    assert Matcher([], [PATTERNS_BY_NAME["name_kontext"]]).find("Name des Arbeitgebers Mustermann GmbH") == []
+
+
+ner_available = pytest.mark.skipif(not __import__("data_black.ner", fromlist=["x"]).available(),
+                                   reason="spaCy-Modell nicht installiert")
+
+LETTER = ("Herrn Thomas Becker und Frau Sabine Becker-Wolff\nSehr geehrter Herr Becker,\n"
+          "Ihr Steuerberater Dr. Jens Hoffmann hat die Unterlagen eingereicht. Ihre Tochter Lena besucht "
+          "die Kita. Bruttoarbeitslohn 52.400,00 EUR.\nMit freundlichen Grüßen\nKlaus Meier")
+
+
+@ner_available
+def test_ner_redacts_only_clear_names():
+    from data_black.ner import NamePattern
+
+    hits = [LETTER[a:b] for a, b in NamePattern().finditer(LETTER)]
+    for name in ("Thomas Becker", "Sabine Becker-Wolff", "Becker", "Jens Hoffmann", "Klaus Meier"):
+        assert name in hits
+    assert "Lena" not in hits and "Bruttoarbeitslohn" not in hits
+
+
+@ner_available
+def test_ner_suggestions():
+    from data_black.matcher import name_suggestions
+
+    assert name_suggestions([LETTER], Matcher([], PATTERNS)) == ["Lena"]
+    assert name_suggestions([LETTER], Matcher(terms(("Lena", "NAME")), PATTERNS)) == []
+
+
+def test_independent_verification_reads_pdf(sample_pdf):
+    from data_black.redact import independent_texts
+
+    texts = independent_texts(sample_pdf)
+    assert len(texts) == 1 and "Mustermann" in texts[0]
+
+
+def test_gui_preview_dialog(app, sample_pdf):
+    from data_black import gui
+
+    app.db.add("Max Mustermann", category="NAME")
+    app.data_changed()
+    (app.base / "inbox").mkdir(parents=True)
+    shutil.copy(sample_pdf, app.base / "inbox" / "bescheid.pdf")
+    app.redact.refresh_waiting()
+    dialog = gui.PreviewDialog(app.redact)
+    deadline = time.time() + 60
+    while not dialog.done and time.time() < deadline:
+        app.root.update()
+        time.sleep(0.05)
+    assert dialog.done
+    rows_ = {r[3]: r for r in rows(dialog.hits)}
+    assert rows_["Max Mustermann"][2] == "NAME" and "Begriff" in rows_["Max Mustermann"][4]
+    assert not (app.base / "output").exists() or not list((app.base / "output").iterdir())  # nichts geschrieben
+
+    target = next(r for r in dialog.hits.get_children() if dialog.hits.set(r, "category") == "TELEFON")
+    dialog.hits.selection_set(target)
+    dialog.exclude()
+    assert "030 1234567" in [e.value for e in app.db.exceptions()]
+
+    dialog.names.insert("", "end", values=("Lena",))
+    dialog.names.selection_set(dialog.names.get_children())
+    dialog.adopt()
+    assert [t.category for t in app.db.find("Lena")] == ["NAME"]
+    dialog.destroy()
+
+
+@given(st.lists(st.sampled_from(["Erika Mustermann", "Musterstraße 12", "Betrag 1.234,56", "und", "\n"]),
+                max_size=12))
+def test_property_placeholders_roundtrip(parts):
+    """Platzhalter einsetzen und zurückübersetzen ergibt wieder den Originaltext."""
+    from data_black.db import restore
+
+    text = " ".join(parts)
+    m = Matcher(terms(("Erika Mustermann", "NAME"), ("Musterstraße 12", "ADRESSE")))
+    mapping = {}
+
+    def namer(category, key, value):
+        mapping[f"[{category}_1]"] = value
+        return f"[{category}_1]"
+
+    anonymized = with_placeholders(text, m.find(text), namer)
+    assert "Mustermann" not in anonymized
+    assert restore(anonymized, mapping)[0] == text
+
+
+@given(st.text(alphabet="0123456789", min_size=10, max_size=10))
+def test_property_steuer_id_check_digit_detects_single_typos(prefix):
+    from data_black.patterns import steuer_id_ok
+
+    valid = [prefix + str(d) for d in range(10) if steuer_id_ok(prefix + str(d))]
+    assert len(valid) <= 1  # genau eine Prüfziffer passt (oder keine, z. B. führende Null)
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Lindenallee 15a, 54321 Beispielstadt", "Lindenallee 15a"),
+    ("wohnhaft Karl-Marx-Straße 7", "Karl-Marx-Straße 7"),
+    ("Musterstr. 12", "Musterstr. 12"),
+])
+def test_street_pattern(text, value):
+    assert found([], text, patterns=PATTERNS) == [value]
+
+
+@pytest.mark.parametrize("text", ["Wegstrecke 12 km", "Kirchweg", "Bruttoarbeitslohn 52.400,00"])
+def test_street_pattern_no_false_positives(text):
+    assert found([], text, patterns=PATTERNS) == []

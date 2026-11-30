@@ -1472,3 +1472,37 @@ def test_redact_folder_moves_failed_originals_out(sample_pdf, tmp_path, monkeypa
     result = inplace.redact_folder(project, Matcher(terms(("Max Mustermann", "NAME"))))
     assert [str(r) for r, _ in result.failed] == ["a.pdf"]
     assert not (project / "a.pdf").exists() and (project / "_originale" / "a.pdf").exists()
+
+
+def test_restore_folder(sample_pdf, tmp_path):
+    from data_black.inplace import redact_folder, restore_folder
+
+    project = tmp_path / "projekt"
+    project.mkdir()
+    shutil.copy(sample_pdf, project / "Bescheid_Max_Mustermann.pdf")
+    shutil.copy(sample_pdf, project / "zweiter.pdf")
+    m = Matcher(terms(("Max Mustermann", "NAME")))
+    redact_folder(project, m)
+    (project / "zweiter.pdf").write_bytes(b"vom Nutzer bearbeitet")  # nach dem Schwärzen verändert
+
+    result = restore_folder(project)
+    assert (result.restored, result.removed, [str(p) for p in result.kept]) == (2, 1, ["zweiter.pdf"])
+    assert (project / "Bescheid_Max_Mustermann.pdf").read_bytes() == sample_pdf.read_bytes()
+    assert (project / "zweiter (2).pdf").read_bytes() == sample_pdf.read_bytes()
+    assert not (project / "_originale").exists() and not (project / "Bescheid_[NAME_1].pdf").exists()
+
+
+def test_skill_runs_with_database_terms_only(sample_pdf, tmp_path):
+    import os
+    import subprocess
+
+    project = tmp_path / "projekt"
+    project.mkdir()
+    shutil.copy(sample_pdf, project / "a.pdf")
+    env = dict(os.environ, DATA_BLACK_DB=str(tmp_path / "t.db"))
+    TermDB(tmp_path / "t.db").add("Max Mustermann", category="NAME")
+    run = Path(__file__).parent.parent / "skills" / "schwaerzen" / "run.sh"
+    out = subprocess.run([str(run), str(project)], env=env, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    text = all_text(project / "a.pdf")
+    assert "Max Mustermann" not in text and "DE89 3704" in text  # fremde IBAN bleibt: nur Datenbank-Begriffe

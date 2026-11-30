@@ -331,23 +331,31 @@ Für die Arbeit mit [Claude Code](https://claude.com/claude-code) direkt in eine
 ```
 
 Danach in Claude Code im Projektordner: **`/schwaerzen`** (oder `/schwaerzen ~/Steuer/2025`).
+Der Skill startet nur auf diesen ausdrücklichen Aufruf – Claude löst ihn nie von selbst aus.
 
 Was passiert:
 
-1. Claude führt `data-black ordner <Projektordner>` aus – **ohne** die Dateien vorher zu öffnen oder den
-   Ordner aufzulisten (schon Dateinamen können Namen enthalten).
-2. Jede PDF- und Bilddatei (auch in Unterordnern) wird geschwärzt und **ersetzt das Original an seinem Platz**.
-   Dateinamen werden mitgeschwärzt: `Bescheid_Erika_Mustermann.pdf` → `Bescheid_[NAME_1].pdf`.
-3. Die Originale wandern nach **`_originale/`** im Projektordner – ebenso Dateien, die sich nicht sicher
-   schwärzen ließen. Außerhalb von `_originale/` liegt danach nichts Ungeschwärztes mehr.
-4. Claude liest nur die Ausgabe (Anzahlen je Kategorie, nie die Werte) und arbeitet dann mit den geschwärzten
-   Dateien. Neue Dateien später? `/schwaerzen` erneut – Geschwärztes wird übersprungen.
+1. Claude startet **nur das Programm** `data-black ordner <Projektordner>` – und tut sonst nichts: kein Öffnen,
+   Lesen oder Auflisten von Dateien, weder vorher noch nachher.
+2. Geschwärzt wird **nur, was in deiner Begriffs-Datenbank steht**. Eingebaute Muster sind aus – fremde IBANs,
+   Telefonnummern oder Adressen (z. B. des Handwerkers auf einer Rechnung) bleiben lesbar. Bei leerer
+   Datenbank wird nichts verändert.
+3. Jede PDF- und Bilddatei (auch in Unterordnern, auch Fotos von Belegen) wird geschwärzt und **ersetzt das
+   Original an seinem Platz**; Dateinamen werden mitgeschwärzt (`Bescheid_[NAME_1].pdf`).
+4. Die Originale wandern nach **`_originale/`** im Projektordner – ebenso Dateien, die sich nicht sicher
+   schwärzen ließen.
+5. Claude meldet die Zusammenfassung des Programms (Anzahlen, nie Werte). Damit ist der Skill beendet –
+   ob und womit weitergearbeitet wird, entscheidest du.
+
+Rückgängig machen, z. B. um nach geänderten Begriffen neu zu schwärzen:
+`data-black ordner <Projektordner> --wiederherstellen` (oder `/schwaerzen --wiederherstellen`) legt die
+Originale zurück und entfernt die geschwärzten Fassungen – sofern du sie nicht verändert hast.
 
 Absicherung in mehreren Schichten:
 
 | Schicht | Wirkung |
 |---|---|
-| Skill-Regeln | Claude darf vor dem Schwärzen nichts öffnen und `_originale/` nie anfassen |
+| Skill-Regeln | Claude startet nur das Programm, öffnet keine Dateien und fasst `_originale/` nie an |
 | Lesesperre | `install_skill.sh` trägt `Read(//**/_originale/**)` in `~/.claude/settings.json` ein – Claude Code verweigert das Lesen technisch |
 | Ausgabe | `data-black ordner` gibt weder gefundene Werte noch ursprüngliche Dateinamen aus |
 | Git | im Git-Projekt wird `_originale/` automatisch in die `.gitignore` eingetragen |
@@ -358,8 +366,9 @@ Der Skill liegt im Repo unter [`skills/schwaerzen/`](skills/schwaerzen) und ist 
 (Reiter „Rückübersetzen“ oder `data-black restore`). Originale zurückholen: Dateien selbst aus `_originale/`
 zurückkopieren.
 
-> Die Lesesperre gilt für Claudes Lese-Werkzeuge. Ein Shell-Befehl wie `cat` wird dadurch nicht technisch
-> verhindert – das regeln die Skill-Regeln.
+> Die Lesesperre blockiert Claudes Lese-Werkzeuge und Befehle wie `cat` oder `ls`. Ein eigenes Programm
+> (z. B. ein Python-Einzeiler), das die Datei selbst öffnet, kann sie nicht technisch verhindern – das regeln
+> die Skill-Regeln.
 
 ## Was alles geschwärzt wird
 
@@ -437,7 +446,8 @@ Nur der Begriff pro Zeile reicht auch – die Kategorie kommt dann aus `-k`, die
 | `data-black inbox --ohne-text` | keine `.txt`-Dateien erzeugen |
 | `data-black inbox --beobachten` | weiterlaufen und neue Dateien automatisch schwärzen (Ende mit Ctrl+C) |
 | `data-black inbox --beobachten --intervall 10` | alle 10 statt 5 Sekunden nachsehen |
-| `data-black ordner ~/Steuer/2025` | Projektordner **direkt** schwärzen: Dateien ersetzen, Originale → `_originale/` (für den [Skill](#claude-code-skill-schwaerzen)) |
+| `data-black ordner ~/Steuer/2025` | Projektordner **direkt** schwärzen: Dateien ersetzen, Originale → `_originale/` (der [Skill](#claude-code-skill-schwaerzen) nutzt `--muster keine`) |
+| `data-black ordner ~/Steuer/2025 --wiederherstellen` | rückgängig: Originale zurück, geschwärzte Fassungen entfernen |
 | `data-black scan datei.pdf ordner/` | nur anzeigen, was gefunden würde – schreibt nichts |
 | `data-black redact datei.pdf --text` | einzelne Datei; Ergebnis daneben als `…_geschwaerzt.pdf` (+ `.txt`) |
 | `data-black redact *.pdf -o geschwaerzt/` | mehrere Dateien in einen Zielordner |

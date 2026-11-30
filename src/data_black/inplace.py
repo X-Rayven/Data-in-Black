@@ -83,6 +83,42 @@ def redact_folder(folder: Path, matcher: Matcher, namer: Namer | None = None, oc
     return result
 
 
+@dataclass
+class RestoreResult:
+    restored: int = 0                                   # Originale zurückgelegt
+    removed: int = 0                                    # geschwärzte Fassungen entfernt
+    kept: list[Path] = field(default_factory=list)      # geschwärzt, aber seitdem verändert → bleibt
+
+
+def restore_folder(folder: Path) -> RestoreResult:
+    """Rückgängig machen: Originale zurück an ihren Platz, unveränderte geschwärzte Fassungen löschen.
+
+    Dateien werden nur verschoben, nie geöffnet. Geschwärzte Dateien, die seitdem bearbeitet
+    wurden, bleiben liegen (Original kommt dann mit „(2)“ im Namen daneben).
+    """
+    folder = folder.resolve()
+    store = folder / ORIGINALS_DIR
+    result = RestoreResult()
+    manifest = _load_manifest(store)
+    for rel, digest in manifest.items():
+        path = folder / rel
+        if path.exists():
+            if _sha256(path) == digest:
+                path.unlink()
+                result.removed += 1
+            else:
+                result.kept.append(Path(rel))
+    for original in sorted(store.rglob("*")) if store.is_dir() else []:
+        if original.is_file() and original.name != MANIFEST:
+            target = _free(folder / original.relative_to(store))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(original, target)
+            result.restored += 1
+    if store.is_dir():
+        shutil.rmtree(store)
+    return result
+
+
 def _suffix(src: Path) -> str:
     """Endung der geschwärzten Datei; bei gleichem Format bleibt die Schreibweise (".PDF") erhalten."""
     new = output_suffix(src)

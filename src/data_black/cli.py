@@ -14,7 +14,7 @@ from pathlib import Path
 from . import __version__
 from .db import DEFAULT_DB, KINDS, TermDB, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, write_bundle
-from .inplace import ORIGINALS_DIR, redact_folder
+from .inplace import ORIGINALS_DIR, redact_folder, restore_folder
 from .matcher import build_matcher, name_suggestions
 from .patterns import PATTERNS
 from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
@@ -114,6 +114,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     od = sub.add_parser("ordner", help=f"Projektordner direkt schwärzen – Originale → {ORIGINALS_DIR}/")
     od.add_argument("ordner", type=Path, help="Projektordner (alle Unterordner werden mit verarbeitet)")
+    od.add_argument("--wiederherstellen", action="store_true",
+                    help=f"Rückgängig: Originale aus {ORIGINALS_DIR}/ zurücklegen, geschwärzte Fassungen entfernen")
     _add_doc_options(od)
     od.set_defaults(func=cmd_folder)
 
@@ -404,9 +406,15 @@ def cmd_folder(args) -> int:
     folder = args.ordner.resolve()
     if not folder.is_dir():
         raise ValueError(f"Kein Ordner: {args.ordner}")
+    if args.wiederherstellen:
+        restored = restore_folder(folder)
+        print(f"{restored.restored} Original(e) zurückgelegt, {restored.removed} geschwärzte Fassung(en) entfernt.")
+        for rel in restored.kept:
+            print(f"  ! {rel} wurde nach dem Schwärzen verändert und bleibt liegen")
+        return 0
     db = TermDB(args.db)
     matcher = build_matcher(db, args.muster)
-    if not db.all():
+    if not db.all() and args.muster != "keine":
         print("Hinweis: Die Begriffs-Datenbank ist leer – nur eingebaute Muster und Namenserkennung sind aktiv.")
     result = redact_folder(folder, matcher, db.placeholder, ocr=args.ocr, dpi=args.dpi,
                            on_file=lambda rel, i, n: print(f"… [{i}/{n}] {rel}", flush=True))

@@ -27,6 +27,9 @@ _NOT_A_NAME = re.compile(
     r"gesetz|zahl|datum|zuschlag|beitrag|anteil|pauschale|freibetrag|erklärung|abrechnung)$",
     re.IGNORECASE,
 )
+# Grußformeln sehen aus wie Vor- + Nachname ("Freundliche Grüße").
+_GREETING_WORDS = {"freundliche", "freundlichen", "grüße", "grüßen", "gruß", "viele", "beste", "besten",
+                   "liebe", "lieben", "herzliche", "herzlichen", "mit", "hochachtungsvoll"}
 _SALUTATION = re.compile(r"(?:\b(?:Herrn?|Frau|Fr\.|Hr\.)\s+(?:(?:Dr|Prof)\.\s*)*|\b(?:Dr|Prof)\.\s*)$")
 _lock = threading.Lock()
 
@@ -67,6 +70,8 @@ def _verdict(text: str, start: int, name: str) -> str:
     """'sicher', 'vorschlag' oder 'nein'."""
     words = name.split()
     if not words or not all(_NAME_WORD.match(w) and not _NOT_A_NAME.search(w) for w in words):
+        return "nein"
+    if any(w.casefold() in _GREETING_WORDS for w in words):
         return "nein"
     if len(words) >= 2 or _SALUTATION.search(text[max(0, start - 30):start]):
         return "sicher"

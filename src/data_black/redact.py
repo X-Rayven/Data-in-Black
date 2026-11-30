@@ -22,8 +22,9 @@ from pathlib import Path
 from typing import Callable
 
 import pymupdf
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
+from . import signature
 from .matcher import Match, Matcher, Namer, local_namer, placeholder_for, with_placeholders
 
 # iPhone-Fotos: werden unter macOS mit dem eingebauten sips in JPEG umgewandelt.
@@ -48,6 +49,8 @@ class TextLayer:
         self.pad = 0.15 if ocr else 0.0
         # Durchschnittliche OCR-Sicherheit in Prozent (nur bei OCR).
         self.confidence: float | None = None
+        # Mittlere Wort-Höhe in Pixeln des gelesenen Bildes (nur bei OCR) – Maß für die Schriftgröße.
+        self.word_height: float | None = None
 
     def add(self, char: str, rect: Rect, line: int) -> None:
         self.chars.append(char)
@@ -193,9 +196,24 @@ def _reading_order(lines: list) -> list:
     return horizontal + other
 
 
+# Aus Dock oder Finder gestartete Mac-Apps erben den PATH der Shell nicht – Homebrew fehlt dann.
+TESSERACT_FALLBACKS = ("/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract", "/opt/local/bin/tesseract")
+
+
+@lru_cache(maxsize=1)
+def _pytesseract():
+    import pytesseract
+
+    if not shutil.which(pytesseract.pytesseract.tesseract_cmd):
+        found = next((p for p in TESSERACT_FALLBACKS if Path(p).is_file()), None)
+        if found:
+            pytesseract.pytesseract.tesseract_cmd = found
+    return pytesseract
+
+
 @lru_cache(maxsize=1)
 def ocr_lang() -> str:
-    import pytesseract
+    pytesseract = _pytesseract()
 
     available = set(pytesseract.get_languages(config=""))
     langs = [l for l in ("deu", "eng") if l in available]
@@ -203,18 +221,19 @@ def ocr_lang() -> str:
 
 
 def ocr_text_layer(img: Image.Image, to_target: Callable[[Rect], Rect], config: str = "") -> TextLayer:
-    import pytesseract
+    pytesseract = _pytesseract()
 
     data = pytesseract.image_to_data(img, lang=ocr_lang(), config=config,
                                      output_type=pytesseract.Output.DICT)
     layer = TextLayer(ocr=True)
     line_keys: dict[tuple, int] = {}
-    confidences = []
+    confidences, heights = [], []
     for i, word in enumerate(data["text"]):
         word = word.strip()
         if not word or float(data["conf"][i]) < 0:
             continue
         confidences.append(float(data["conf"][i]))
+        heights.append(data["height"][i])
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         if key not in line_keys:
             line_keys[key] = len(line_keys)
@@ -229,6 +248,7 @@ def ocr_text_layer(img: Image.Image, to_target: Callable[[Rect], Rect], config: 
             box = (left + w * j / n, top, left + w * (j + 1) / n, top + h)
             layer.add(c, to_target(box), line_keys[key])
     layer.confidence = sum(confidences) / len(confidences) if confidences else 0.0
+    layer.word_height = sorted(heights)[len(heights) // 2] if heights else None
     return layer
 
 
@@ -258,9 +278,88 @@ def ocr_layers(img: Image.Image, to_target: Callable[[Rect], Rect]) -> list[Text
         (sharp, "--psm 11"),     # verstreuter Text
         (sharp, "--psm 6"),      # ein Textblock
     ]
+    layers = _run_passes(passes, to_target)
+    if layers[0].confidence is not None and layers[0].confidence < MIN_OCR_CONFIDENCE:
+        enhanced = _enhanced_passes(img, layers[0].word_height)
+        better = _run_passes(enhanced, to_target)
+        layers += better
+        # Liest eine aufbereitete Fassung sicherer, liefert sie den KI-Text und die Qualitätswarnung –
+        # nur Durchgänge mit normalem Seitenlayout, die anderen bringen die Lesereihenfolge durcheinander.
+        candidates = [layers[0]] + [l for l, (_, config, _) in zip(better, enhanced) if not config]
+        best = max(candidates, key=lambda l: l.confidence or 0)
+        layers.remove(best)
+        layers.insert(0, best)
+    return layers
+
+
+def _run_passes(passes: list[tuple[Image.Image, str] | tuple[Image.Image, str, float]],
+                to_target: Callable[[Rect], Rect]) -> list[TextLayer]:
+    def run(job) -> TextLayer:
+        img, config, *scale = job
+        f = scale[0] if scale else 1.0
+        # Boxen aus dem vergrößerten Bild auf das Original zurückrechnen.
+        back = to_target if f == 1.0 else lambda b: to_target(tuple(v / f for v in b))
+        return ocr_text_layer(img, back, config)
+
     # Tesseract läuft als eigener Prozess – parallel fast dreimal so schnell.
     with ThreadPoolExecutor(max_workers=len(passes)) as pool:
-        return list(pool.map(lambda job: ocr_text_layer(job[0], to_target, job[1]), passes))
+        return list(pool.map(run, passes))
+
+
+# Tesseract liest am sichersten, wenn Wörter etwa 30–40 Pixel hoch sind.
+TARGET_WORD_HEIGHT = 36
+MAX_UPSCALE = 3.0
+
+
+def _otsu(histogram: list[int]) -> int:
+    """Schwellwert, der die Helligkeiten bestmöglich in zwei Gruppen teilt (Otsu-Verfahren)."""
+    total = sum(histogram)
+    weighted = sum(i * n for i, n in enumerate(histogram))
+    best, best_var, below, below_sum = 0, -1.0, 0, 0
+    for t, n in enumerate(histogram):
+        below += n
+        below_sum += t * n
+        above = total - below
+        if not below or not above:
+            continue
+        diff = below_sum / below - (weighted - below_sum) / above
+        var = below * above * diff * diff
+        if var > best_var:
+            best, best_var = t, var
+    return best
+
+
+def _enhanced_passes(img: Image.Image, word_height: float | None) -> list[tuple[Image.Image, str, float]]:
+    """Aufbereitete Fassungen für schlechte Scans – nur zum Lesen, geschwärzt wird im Original.
+
+    Vergrößern (kleine Schrift), Graustufen mit Kontrastausgleich (blasse Scans, Fotos) und
+    Schwarz-Weiß mit örtlicher Schwelle (ungleichmäßiges Licht, Hintergrundmuster wie auf Ausweisen).
+    """
+    scale = 1.0
+    if word_height and word_height < TARGET_WORD_HEIGHT:
+        scale = min(MAX_UPSCALE, TARGET_WORD_HEIGHT / word_height)
+    gray = ImageOps.grayscale(img)
+    if scale > 1.05:
+        gray = gray.resize((round(gray.width * scale), round(gray.height * scale)), Image.Resampling.LANCZOS)
+    else:
+        scale = 1.0
+    contrast = ImageOps.autocontrast(gray.filter(ImageFilter.MedianFilter(3)), cutoff=1)
+    # Örtliche Schwelle: dunkler als die verwischte Umgebung = Schrift.
+    background = contrast.filter(ImageFilter.GaussianBlur(radius=max(8, round(TARGET_WORD_HEIGHT * 0.6))))
+    ink = ImageChops.subtract(background, contrast)
+    # Schwelle aus dem Bild selbst: trennt Schrift von Hintergrundmuster und Rauschen.
+    cut = max(12, _otsu(ink.histogram()))
+    binary = ink.point(lambda v: 0 if v > cut else 255)
+    # Einzelne Rauschpunkte entfernen (Öffnen) – kostet manchmal feine Striche, daher zusätzlich.
+    opened = binary.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    return [
+        (contrast, "", scale),
+        (binary, "", scale),
+        (binary, "--psm 11", scale),
+        (opened, "", scale),
+        (opened, "--psm 11", scale),
+        (opened, "--psm 6", scale),
+    ]
 
 
 def _ocr_pdf_page(page: pymupdf.Page, dpi: int, clip: Rect | None = None) -> list[TextLayer]:
@@ -356,9 +455,19 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
         if regions[page.number]:
             report.ocr_pages.append(page.number + 1)
         rects, tags = _redaction_rects(layers, matcher, report, page.number + 1, namer, labels)
+        signed = _signatures(layers, matcher, report, page.number + 1, lambda: _render_gray(page))
+        if signed:
+            # Eigener Durchgang: Gezeichnete Unterschriften sind oft Vektorgrafik – die muss weg,
+            # beim normalen Schwärzen bleiben Linien dagegen erhalten (Tabellen).
+            for r in signed:
+                page.add_redact_annot(r, fill=(0, 0, 0))
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
+            if labels:
+                tags += [(r, f"[{signature.CATEGORY}]") for r in signed]
         for r in rects:
             page.add_redact_annot(r, fill=(0, 0, 0))
-        kept[page.number] = _kept_chars(layers[0], rects)
+        kept[page.number] = _kept_chars(layers[0], rects + signed)
         report.texts.append("\n".join(l.text for l in [next((l for l in layers if l.text.strip()), layers[0])]
                                        + image_texts))
         if text_out is not None:
@@ -378,7 +487,7 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
             hidden_text=False, redactions=False,
         )
         doc.save(out, garbage=4, deflate=True, clean=True)
-        _verify_pdf(out, matcher, report, dpi, kept, regions)
+        _verify_and_fix_pdf(out, matcher, report, dpi, kept, regions)
     doc.close()
     if text_out is not None:
         text_out.write_text(_join_pages(page_texts), encoding="utf-8")
@@ -402,6 +511,34 @@ def _redaction_rects(layers: list[TextLayer], matcher: Matcher, report: Report, 
             if labels and boxes and not any(_overlap(boxes[0], r) > 0.3 for r, _ in tags):
                 tags.append((boxes[0], placeholder_for(m, layer.text, namer)))
     return rects, tags
+
+
+def _signatures(layers: list[TextLayer], matcher: Matcher, report: Report, page: int,
+                render: Callable[[], tuple[Image.Image, Callable[[Rect], Rect], Callable[[Rect], Rect]]]
+                ) -> list[Rect]:
+    if not matcher.signatures:
+        return []
+    found = signature.find(layers, render)
+    report.findings += [Finding(page, signature.CATEGORY, "muster:unterschrift", "Unterschrift") for _ in found]
+    return found
+
+
+# Für die Suche nach Tinte genügt eine mittlere Auflösung.
+SIGNATURE_DPI = 150
+
+
+def _render_gray(page: pymupdf.Page) -> tuple[Image.Image, Callable[[Rect], Rect], Callable[[Rect], Rect]]:
+    pix = page.get_pixmap(dpi=SIGNATURE_DPI, colorspace=pymupdf.csGRAY, alpha=False)
+    img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    zoom = SIGNATURE_DPI / 72
+
+    def to_px(r: Rect) -> Rect:
+        return tuple(pymupdf.Rect(r) * page.rotation_matrix * pymupdf.Matrix(zoom, zoom))
+
+    def from_px(r: Rect) -> Rect:
+        return tuple(pymupdf.Rect(r) * pymupdf.Matrix(1 / zoom, 1 / zoom) * page.derotation_matrix)
+
+    return img, to_px, from_px
 
 
 def _write_label(page: pymupdf.Page, rect: Rect, label: str) -> None:
@@ -467,9 +604,51 @@ def _kept_chars(layer: TextLayer, rects: list[Rect]) -> list[tuple[str, float, f
             if b is not None and not c.isspace() and not hit(b)]
 
 
+# Findet die Nachprüfung noch etwas an bekannter Stelle (anders gelesen als beim ersten Mal),
+# wird dort nachgeschwärzt und erneut geprüft – so oft, danach gilt die Datei als fehlgeschlagen.
+FIX_ROUNDS = 2
+
+
+def _fixed_warning(report: Report, n: int) -> None:
+    if n:
+        report.warnings.append(f"{n} Stelle(n) erst bei der Nachprüfung gefunden und nachgeschwärzt "
+                               "– Ergebnis bitte selbst ansehen")
+
+
+def _verify_and_fix_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
+                        kept: dict[int, list[tuple[str, float, float]]],
+                        regions: dict[int, list[Rect | None]]) -> None:
+    fixed = 0
+    for round_ in range(FIX_ROUNDS + 1):
+        check = Report(out)
+        spots = _verify_pdf(out, matcher, check, dpi, kept, regions)
+        if not check.residual or not spots or round_ == FIX_ROUNDS:
+            break
+        with pymupdf.open(out) as doc:
+            for number, rects in spots.items():
+                page = doc[number]
+                for r in rects:
+                    page.add_redact_annot(r, fill=(0, 0, 0))
+                page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                      graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+                # Was jetzt unter den neuen Balken liegt, darf fehlen.
+                kept[number] = [k for k in kept[number]
+                                if not any(r[0] - 1 <= k[1] <= r[2] + 1 and r[1] - 1 <= k[2] <= r[3] + 1
+                                           for r in rects)]
+                fixed += len(rects)
+            tmp = out.with_name(out.stem + ".nachschwaerzen" + out.suffix)
+            doc.save(tmp, garbage=4, deflate=True, clean=True)
+        tmp.replace(out)
+    report.residual += check.residual
+    report.shifted += check.shifted
+    _fixed_warning(report, fixed)
+
+
 def _verify_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
                 kept: dict[int, list[tuple[str, float, float]]],
-                regions: dict[int, list[Rect | None]]) -> None:
+                regions: dict[int, list[Rect | None]]) -> dict[int, list[Rect]]:
+    """Prüft die geschwärzte Datei; liefert die Stellen der Funde je Seite (zum Nachschwärzen)."""
+    spots: dict[int, list[Rect]] = {}
     with pymupdf.open(out) as doc:
         _check_toc(doc, matcher, report)
         for page in doc:
@@ -477,7 +656,10 @@ def _verify_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
             for clip in regions[page.number]:
                 layers.extend(_ocr_pdf_page(page, dpi, clip))
             for layer in layers:
-                report.add(page.number + 1, layer, matcher.find(layer.text, layer.ocr), report.residual)
+                matches = matcher.find(layer.text, layer.ocr)
+                report.add(page.number + 1, layer, matches, report.residual)
+                for m in matches:
+                    spots.setdefault(page.number, []).extend(layer.rects_for(m.start, m.end))
             # Manche MuPDF-Versionen verschieben beim Entfernen den Rest der Zeile –
             # dann landet Text unter den Balken (z. B. Ziffern eines Betrags).
             now: dict[str, list[tuple[float, float]]] = {}
@@ -493,6 +675,7 @@ def _verify_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
         for m in matcher.find(text):
             if m.source.startswith("begriff:"):
                 report.residual.append(Finding(number, m.category, m.source, m.value(text)))
+    return spots
 
 
 def independent_texts(path: Path) -> list[str]:
@@ -522,6 +705,11 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
     _check_scan_quality(report, 1, layers[0])
     report.texts.append(layers[0].text)
     rects, tags = _redaction_rects(layers, matcher, report, 1, namer, labels)
+    same = lambda box: box  # noqa: E731
+    signed = _signatures(layers, matcher, report, 1, lambda: (ImageOps.grayscale(img), same, same))
+    rects += signed
+    if labels:
+        tags += [(r, f"[{signature.CATEGORY}]") for r in signed]
 
     if out is not None:
         draw = ImageDraw.Draw(img)
@@ -532,8 +720,23 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
         # Ohne exif=/pnginfo= schreibt Pillow keine Metadaten (GPS, Kamera, ...).
         save_kwargs = {"quality": 95} if out.suffix.lower() in (".jpg", ".jpeg") else {}
         img.save(out, **save_kwargs)
-        for check in ocr_layers(Image.open(out), lambda box: box):
-            report.add(1, check, matcher.find(check.text, check.ocr), report.residual)
+        fixed = 0
+        for round_ in range(FIX_ROUNDS + 1):
+            check = Report(out)
+            spots: list[Rect] = []
+            for layer in ocr_layers(Image.open(out), lambda box: box):
+                matches = matcher.find(layer.text, layer.ocr)
+                check.add(1, layer, matches, check.residual)
+                for m in matches:
+                    spots.extend(layer.rects_for(m.start, m.end))
+            if not check.residual or not spots or round_ == FIX_ROUNDS:
+                break
+            for r in spots:
+                draw.rectangle(r, fill=0)
+            img.save(out, **save_kwargs)
+            fixed += len(spots)
+        report.residual += check.residual
+        _fixed_warning(report, fixed)
     if text_out is not None:
         main = layers[0]
         text_out.write_text(with_placeholders(main.text, matcher.find(main.text, main.ocr), namer) + "\n",

@@ -489,7 +489,7 @@ def cmd_folder(args) -> int:
     db = _db(args)
     matcher = build_matcher(db, args.muster)
     if not db.all() and args.muster != "keine":
-        print("Hinweis: Die Begriffs-Datenbank ist leer – nur eingebaute Muster und Namenserkennung sind aktiv.")
+        print("Hinweis: Die Begriffs-Datenbank ist leer – nur eingebaute Muster sind aktiv.")
     result = redact_folder(folder, matcher, db.placeholder, ocr=args.ocr, dpi=args.dpi, labels=not args.nur_balken,
                            on_file=lambda rel, i, n: print(f"… [{i}/{n}] {rel}", flush=True))
     for rel, report in result.done:

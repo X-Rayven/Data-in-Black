@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterator
 
 from .ner import NamePattern
+from .signature import SignaturePattern
 
 
 @dataclass(frozen=True)
@@ -263,5 +264,5 @@ CONTEXT_PATTERNS: list[Pattern] = [
 ]
 
 # Namenserkennung per Sprachmodell – lädt spaCy erst beim ersten Gebrauch, ohne Modell inaktiv.
-PATTERNS = PATTERNS + CONTEXT_PATTERNS + [NamePattern()]
+PATTERNS = PATTERNS + CONTEXT_PATTERNS + [NamePattern(), SignaturePattern()]
 PATTERNS_BY_NAME = {p.name: p for p in PATTERNS}

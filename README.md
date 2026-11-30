@@ -124,7 +124,8 @@ Starten: `data-black.app` doppelklicken (oder `Begriffe.command`, oder `.venv/bi
 
 | Funktion | So geht's |
 |---|---|
-| **Hinzufügen** | mehrere Begriffe mit `;` oder Zeilenumbruch trennen, Kategorie wählen oder eintippen, Enter |
+| **Hinzufügen** | mehrere Begriffe mit `;` oder Zeilenumbruch trennen, Kategorie wählen, Enter |
+| **Kategorie** | Klick auf den Auswahlknopf; ganz unten **„Neue Kategorie …“** legt eine eigene an |
 | **Namen aufteilen** | Häkchen „Bei Kategorie NAME: Vor- und Nachname zusätzlich einzeln eintragen“ (standardmäßig an) |
 | **Art** | automatisch, Text, Zahlenfolge oder Regex (siehe [Begriffe und Suche](#begriffe-und-suche)) |
 | **Suchen** | Suchfeld über der Liste (Cmd+F) |
@@ -204,7 +205,9 @@ lassen sich danach aber nicht mehr zurückübersetzen.
 | Löschtaste | markierte Begriffe bzw. Ausnahmen löschen |
 | Cmd+W, Cmd+Q | Beenden (fragt nach, wenn noch etwas ungespeichert im Eingabefeld steht) |
 
-Gemerkt werden: gewählter Ordner, Fenstergröße und -position, die Häkchen „Automatisch“ und „KI-Text“.
+**Darstellung** (unten im Fenster): *Automatisch* folgt macOS, *Hell* oder *Dunkel* legen sie fest.
+
+Gemerkt werden: gewählter Ordner, Fenstergröße und -position, Darstellung, die Häkchen „Automatisch“ und „KI-Text“.
 
 ## Begriffe und Suche
 

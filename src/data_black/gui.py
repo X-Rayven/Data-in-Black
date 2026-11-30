@@ -10,10 +10,10 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import __version__
-from .db import DEFAULT_DB, Term, TermDB, restore
+from .db import DEFAULT_DB, Term, TermDB, normalize_category, restore
 from .inbox import INBOX, OUTPUT, ORIGINALS, bundle_text, ensure_folders, inbox_files, run_inbox, snapshot
 from .matcher import Matcher, build_matcher, local_namer, name_suggestions, with_placeholders
 from .patterns import PATTERNS_BY_NAME
@@ -27,6 +27,8 @@ LABEL_KINDS = {v: k for k, v in KIND_LABELS.items()}
 MIN_NAME_PART = 4
 FONT = ("Helvetica", 14)
 HINT = {"foreground": "gray"}
+APPEARANCES = {"Automatisch": "auto", "Hell": "light", "Dunkel": "dark"}
+NEW_CATEGORY = "Neue Kategorie …"
 
 
 def split_entries(raw: str) -> list[str]:
@@ -96,20 +98,14 @@ class Choice(ttk.Frame):
     """
 
     def __init__(self, parent, values: list[str], value: str, width: int = 14,
-                 editable: bool = False, on_pick=None):
+                 allow_new: bool = False, on_pick=None):
         super().__init__(parent)
         self.var = tk.StringVar(value=value)
         self.on_pick = on_pick
-        if editable:
-            self.entry = ttk.Entry(self, textvariable=self.var, width=width)
-            self.entry.pack(side="left")
-            # Ohne Text: macOS zeichnet den Knopf mit eigenen Pfeilen.
-            self.button = ttk.Menubutton(self, width=0)
-            self.button.pack(side="left", padx=(2, 0))
-        else:
-            self.entry = None
-            self.button = ttk.Menubutton(self, textvariable=self.var, width=width)
-            self.button.pack(side="left")
+        # allow_new: letzter Menüeintrag „Neue Kategorie …“ fragt nach einem eigenen Wert.
+        self.allow_new = allow_new
+        self.button = ttk.Menubutton(self, textvariable=self.var, width=width)
+        self.button.pack(side="left")
         # Das Menü muss ein Kind des Menubuttons sein.
         self.menu = tk.Menu(self.button, tearoff=False)
         self.button.configure(menu=self.menu)
@@ -119,6 +115,15 @@ class Choice(ttk.Frame):
         self.menu.delete(0, "end")
         for v in values:
             self.menu.add_command(label=v, command=lambda v=v: self.pick(v))
+        if self.allow_new:
+            self.menu.add_separator()
+            self.menu.add_command(label=NEW_CATEGORY, command=self.ask_new)
+
+    def ask_new(self) -> None:
+        value = simpledialog.askstring("Neue Kategorie", "Name der Kategorie (z. B. KRANKENKASSE):",
+                                       parent=self.winfo_toplevel())
+        if value and value.strip():
+            self.pick(normalize_category(value))
 
     def pick(self, value: str) -> None:
         self.var.set(value)
@@ -168,13 +173,14 @@ class App:
         self._matcher: Matcher | None = None
 
         root.title("data-black")
-        root.geometry(self.db.setting("fenster", "920x700"))
-        root.minsize(700, 520)
+        root.geometry(self.db.setting("fenster", "920x760"))
+        root.minsize(700, 560)
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        self._build_header()
 
         self.notebook = ttk.Notebook(root)
-        self.notebook.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 0))
+        self.notebook.grid(row=1, column=0, sticky="nsew", padx=10, pady=(4, 0))
         self.terms = TermsTab(self)
         self.exceptions = ExceptionsTab(self)
         self.test = TestTab(self)
@@ -187,10 +193,17 @@ class App:
         self.notebook.bind("<<NotebookTabChanged>>", lambda _: self._on_tab())
 
         bottom = ttk.Frame(root)
-        bottom.grid(row=1, column=0, sticky="ew", padx=12, pady=10)
+        bottom.grid(row=2, column=0, sticky="ew", padx=12, pady=10)
         self.status = ttk.Label(bottom, text="")
         self.status.pack(side="left")
         ttk.Button(bottom, text="Beenden", command=self.quit).pack(side="right")
+        saved = self.db.setting("darstellung", "auto")
+        label = next((k for k, v in APPEARANCES.items() if v == saved), "Automatisch")
+        self.appearance = Choice(bottom, list(APPEARANCES), label, width=11,
+                                 on_pick=lambda: self.set_appearance(APPEARANCES[self.appearance.get()]))
+        self.appearance.pack(side="right", padx=(0, 12))
+        ttk.Label(bottom, text="Darstellung:").pack(side="right", padx=(0, 4))
+        self.set_appearance(saved)
 
         root.protocol("WM_DELETE_WINDOW", self.quit)
         root.createcommand("tk::mac::Quit", self.quit)  # Cmd+Q
@@ -202,6 +215,43 @@ class App:
         root.bind_all("<Command-f>", lambda _: self.terms.focus_search())
         self.data_changed()
         self.terms.input.focus_set()
+
+    def _build_header(self) -> None:
+        header = ttk.Frame(self.root)
+        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 0))
+        try:
+            from PIL import ImageTk
+
+            from .icon import make_icon
+
+            self._logo = ImageTk.PhotoImage(make_icon(96).resize((48, 48)))  # Referenz halten
+            ttk.Label(header, image=self._logo).pack(side="left")
+        except Exception:  # pragma: no cover - nur Kosmetik
+            pass
+        words = ttk.Frame(header)
+        words.pack(side="left", padx=(10, 0))
+        title = ttk.Frame(words)
+        title.pack(anchor="w")
+        ttk.Label(title, text="data", font=("Helvetica", 22, "bold")).pack(side="left")
+        # „black“ im Schwärzungsbalken – wie im Logo; bleibt in beiden Darstellungen schwarz/weiß
+        # 1 px grauer Rand (Rahmen-Frame), damit der Balken auch im Dunkelmodus sichtbar bleibt
+        bar = tk.Frame(title, bg="#6e6e73", padx=1, pady=1)
+        bar.pack(side="left", padx=(4, 0))
+        tk.Label(bar, text=" black ", font=("Helvetica", 22, "bold"), bg="#141416", fg="#faf9f5",
+                 padx=2, pady=0).pack()
+        ttk.Label(words, text="Private Daten schwärzen – lokal, bevor die KI sie sieht.", **HINT).pack(anchor="w")
+
+    def set_appearance(self, mode: str) -> None:
+        """Hell, Dunkel oder wie macOS (auto) – für alle Fenster des Programms."""
+        self.db.set_setting("darstellung", mode)
+        for window in [self.root] + [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]:
+            self.style_window(window)
+
+    def style_window(self, window: tk.Misc) -> None:
+        try:
+            window.wm_attributes("-appearance", self.db.setting("darstellung", "auto"))
+        except tk.TclError:  # ältere Tk-Versionen oder andere Systeme: einfach Systemdarstellung
+            pass
 
     def open_documents(self, *paths: str) -> None:
         files = [Path(p) for p in paths if Path(p).is_file()]
@@ -269,7 +319,7 @@ class TermsTab(ttk.Frame):
         opts = ttk.Frame(new)
         opts.grid(row=2, column=0, sticky="ew")
         ttk.Label(opts, text="Kategorie:").pack(side="left")
-        self.category = Choice(opts, DEFAULT_CATEGORIES, "NAME", width=13, editable=True,
+        self.category = Choice(opts, DEFAULT_CATEGORIES, "NAME", width=16, allow_new=True,
                                on_pick=lambda: self._move_focus(self.input))
         self.category.pack(side="left", padx=(4, 14))
         ttk.Label(opts, text="Art:").pack(side="left")
@@ -319,10 +369,6 @@ class TermsTab(ttk.Frame):
         # Tab springt weiter statt ein Tabulatorzeichen einzufügen.
         self.input.bind("<Tab>", lambda e: self._move_focus(e.widget.tk_focusNext()))
         self.input.bind("<Shift-Tab>", lambda e: self._move_focus(e.widget.tk_focusPrev()))
-        entry = self.category.entry
-        entry.bind("<Return>", lambda _: self._submit_from_options())
-        entry.bind("<KP_Enter>", lambda _: self._submit_from_options())
-        entry.bind("<Escape>", lambda _: self._move_focus(self.input))
         self.tree.bind("<Double-1>", lambda _: self.edit_selected())
         self.tree.bind("<Return>", lambda _: self.edit_selected())
         self.tree.bind("<BackSpace>", lambda _: self.delete_selected())
@@ -495,6 +541,7 @@ class EditDialog(tk.Toplevel):
         self.tab, self.term = tab, term
         self.title("Begriff bearbeiten")
         self.transient(tab.winfo_toplevel())
+        tab.app.style_window(self)
         self.resizable(False, False)
         body = ttk.Frame(self, padding=14)
         body.pack(fill="both", expand=True)
@@ -504,8 +551,8 @@ class EditDialog(tk.Toplevel):
         self.value.insert(0, term.value)
         self.value.grid(row=0, column=1, columnspan=3, sticky="ew", pady=4)
         ttk.Label(body, text="Kategorie:").grid(row=1, column=0, sticky="w")
-        self.category = Choice(body, tab.categories(tab.app.db.all()), term.category, width=13,
-                               editable=True)
+        self.category = Choice(body, tab.categories(tab.app.db.all()), term.category, width=16,
+                               allow_new=True)
         self.category.grid(row=1, column=1, sticky="w", pady=4)
         ttk.Label(body, text="Art:").grid(row=1, column=2, sticky="e", padx=(12, 4))
         self.kind = Choice(body, list(KIND_LABELS.values()), KIND_LABELS[term.kind], width=11)
@@ -945,6 +992,7 @@ class PreviewDialog(tk.Toplevel):
         self.title("Vorschau – was würde geschwärzt?")
         self.geometry("900x620")
         self.transient(tab.winfo_toplevel())
+        self.app.style_window(self)
         self.done = False
         self._events: queue.Queue = queue.Queue()
 

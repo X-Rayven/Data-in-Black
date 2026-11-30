@@ -396,8 +396,6 @@ def test_gui_keyboard_and_quit(app, monkeypatch):
 
     t = app.terms
     # Tastendrücke erreichen ein verstecktes Fenster nicht – Handler direkt prüfen.
-    for seq in ("<Return>", "<KP_Enter>", "<Escape>"):
-        assert t.category.entry.bind(seq), seq
     assert t.input.bind("<Tab>") and t.input.bind("<Shift-Tab>")
 
     t.input.insert("1.0", "Max Mustermann; Erika Mustermann")
@@ -415,6 +413,10 @@ def test_gui_keyboard_and_quit(app, monkeypatch):
         app.root.winfo_exists()
 
 
+def _menu_labels(menu):
+    return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
+
+
 def test_gui_choice_menus_instead_of_combobox(app):
     """Regression: ttk.Combobox blockierte unter macOS nach der Auswahl das ganze Fenster."""
     from tkinter import ttk
@@ -427,7 +429,7 @@ def test_gui_choice_menus_instead_of_combobox(app):
     assert not [w for w in all_widgets(app.root) if isinstance(w, ttk.Combobox)]
 
     t = app.terms
-    labels = [t.category.menu.entrycget(i, "label") for i in range(t.category.menu.index("end") + 1)]
+    labels = _menu_labels(t.category.menu)
     assert labels[:2] == ["NAME", "ADRESSE"]
     t.category.menu.invoke(1)
     assert t.category.get() == "ADRESSE"
@@ -441,7 +443,7 @@ def test_gui_choice_menus_instead_of_combobox(app):
     t.category.set("Arbeitgeber Alt")
     t.input.insert("1.0", "Muster AG")
     t.add()
-    labels = [t.category.menu.entrycget(i, "label") for i in range(t.category.menu.index("end") + 1)]
+    labels = _menu_labels(t.category.menu)
     assert "ARBEITGEBER_ALT" in labels
 
 
@@ -1506,3 +1508,23 @@ def test_skill_runs_with_database_terms_only(sample_pdf, tmp_path):
     assert out.returncode == 0, out.stderr
     text = all_text(project / "a.pdf")
     assert "Max Mustermann" not in text and "DE89 3704" in text  # fremde IBAN bleibt: nur Datenbank-Begriffe
+
+
+def test_gui_new_category_dark_mode_and_logo(app, monkeypatch):
+    from data_black import gui
+
+    t = app.terms
+    assert _menu_labels(t.category.menu)[-1] == gui.NEW_CATEGORY
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: "Krankenkasse alt")
+    t.category.ask_new()
+    assert t.category.get() == "KRANKENKASSE_ALT"
+    t.input.insert("1.0", "AOK Musterstadt")
+    t.add()
+    assert ("KRANKENKASSE_ALT", "Text", "AOK Musterstadt") in rows(t.tree)
+
+    app.appearance.pick("Dunkel")
+    assert app.db.setting("darstellung") == "dark"
+    assert str(app.root.wm_attributes("-appearance")) == "dark"
+    app.appearance.pick("Automatisch")
+    assert app.db.setting("darstellung") == "auto"
+    assert app._logo is not None

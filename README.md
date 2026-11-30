@@ -537,12 +537,13 @@ Platzhalter. Mit einem Passwort liegt auf der Festplatte nur noch unlesbarer Inh
 |---|---|
 | Verfahren | AES-256-GCM, Schlüssel per scrypt aus dem Passwort; entschlüsselt nur im Arbeitsspeicher |
 | Einschalten | App → **„Passwort …“** → zweimal eingeben → „Verschlüsseln“ · Terminal: `data-black passwort setzen` |
-| Beim Start | die App fragt nach dem Passwort (oder holt es aus dem Schlüsselbund) |
+| Beim Start | die App fragt **immer** nach dem Passwort – auch wenn es im Schlüsselbund liegt (abschaltbar im Dialog: „Beim Start der App immer nach dem Passwort fragen“) |
 | Schlüsselbund | Häkchen „Im macOS-Schlüsselbund merken“ · Terminal: `data-black passwort merken` / `vergessen` |
 | Ändern / Entfernen | im selben Dialog · `data-black passwort setzen` bzw. `data-black passwort entfernen` |
 | Status | `data-black passwort status` |
 
-**Für den Skill `/schwaerzen`** muss das Passwort im Schlüsselbund liegen – Claude bekommt es so nie zu sehen.
+Der Schlüsselbund ist für Terminal und Skill gedacht; die App fragt trotzdem nach, damit niemand am entsperrten
+Mac deine Begriffe sieht. **Für den Skill `/schwaerzen`** muss das Passwort im Schlüsselbund liegen – Claude bekommt es so nie zu sehen.
 Ohne Schlüsselbund meldet der Skill „gesperrt“ und verändert nichts. Für Skripte geht auch die
 Umgebungsvariable `DATA_BLACK_PASSWORT`.
 

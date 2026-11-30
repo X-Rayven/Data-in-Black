@@ -1736,3 +1736,18 @@ def test_gui_password_dialog_and_unlock(app, monkeypatch, no_keychain):
     monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: next(answers))
     unlocked = gui.unlock(app.root, app.db_path)
     assert unlocked is not None and [t.value for t in unlocked.all()] == ["Erika Mustermann"]
+
+
+def test_gui_asks_for_password_even_with_keychain(app, monkeypatch, no_keychain):
+    from data_black import db as dbmod
+    from data_black import gui
+
+    app.db.set_password("geheim-123")
+    dbmod.remember_password(app.db_path, "geheim-123")
+    asked = []
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *a, **k: asked.append(1) or "geheim-123")
+    assert gui.unlock(app.root, app.db_path) is not None and asked == [1]   # Standard: immer fragen
+
+    gui.set_ask_on_start(app.db_path, False)
+    asked.clear()
+    assert gui.unlock(app.root, app.db_path) is not None and asked == []    # abgeschaltet: Schlüsselbund

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import re
 import shutil
@@ -1238,8 +1239,11 @@ class PasswordDialog(tk.Toplevel):
         self.remember = tk.BooleanVar(value=dbmod.keychain_password(app.db_path) is not None)
         ttk.Checkbutton(body, text="Im macOS-Schlüsselbund merken (nötig für /schwaerzen in Claude Code)",
                         variable=self.remember).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.ask = tk.BooleanVar(value=ask_on_start(app.db_path))
+        ttk.Checkbutton(body, text="Beim Start der App immer nach dem Passwort fragen",
+                        variable=self.ask).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
         buttons = ttk.Frame(body)
-        buttons.grid(row=4, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        buttons.grid(row=5, column=0, columnspan=2, sticky="e", pady=(16, 0))
         ttk.Button(buttons, text="Schließen", command=self.destroy).pack(side="right")
         ttk.Button(buttons, text="Passwort ändern" if encrypted else "Verschlüsseln",
                    command=self.save).pack(side="right", padx=6)
@@ -1269,6 +1273,7 @@ class PasswordDialog(tk.Toplevel):
         self.destroy()
 
     def _apply_keychain(self) -> None:
+        set_ask_on_start(self.app.db_path, self.ask.get())
         if self.remember.get():
             self.app.db.remember_in_keychain()
         else:
@@ -1286,12 +1291,41 @@ class PasswordDialog(tk.Toplevel):
         self.destroy()
 
 
-def unlock(root: tk.Tk, db_path: Path) -> TermDB | None:
-    """Datenbank öffnen – verschlüsselt und nicht im Schlüsselbund: nach dem Passwort fragen."""
+def _app_settings_file(db_path: Path) -> Path:
+    # Muss vor dem Entsperren lesbar sein – deshalb außerhalb der (verschlüsselten) Datenbank.
+    # Enthält nur Schalter, keine privaten Daten.
+    return Path(db_path).expanduser().with_name("app.json")
+
+
+def ask_on_start(db_path: Path) -> bool:
+    """Soll die App beim Start nach dem Passwort fragen, auch wenn es im Schlüsselbund liegt? (Standard: ja)"""
     try:
-        return TermDB(db_path)
-    except PasswordRequired:
-        pass
+        return bool(json.loads(_app_settings_file(db_path).read_text()).get("passwort_beim_start", True))
+    except (OSError, ValueError):
+        return True
+
+
+def set_ask_on_start(db_path: Path, value: bool) -> None:
+    path = _app_settings_file(db_path)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data["passwort_beim_start"] = value
+    path.write_text(json.dumps(data, indent=1))
+
+
+def unlock(root: tk.Tk, db_path: Path) -> TermDB | None:
+    """Datenbank öffnen – verschlüsselt: nach dem Passwort fragen.
+
+    Liegt das Passwort im Schlüsselbund (für /schwaerzen), fragt die App trotzdem, solange
+    „Beim Start immer fragen“ an ist – sonst sähe jeder am entsperrten Mac alle Begriffe.
+    """
+    if not dbmod.is_encrypted(db_path) or not ask_on_start(db_path):
+        try:
+            return TermDB(db_path)
+        except PasswordRequired:
+            pass
     prompt = "Passwort der DiB-Datenbank:"
     for _ in range(5):
         password = simpledialog.askstring("DiB – gesperrt", prompt, show="•", parent=root)

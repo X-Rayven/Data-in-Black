@@ -1645,7 +1645,7 @@ def _degraded_scan(path: Path) -> None:
     except OSError:
         font = ImageFont.load_default(size=14)
     draw.text((20, 30), "Name: Erika Mustermann", font=font, fill=120)
-    draw.text((20, 58), "Anschrift: Musterstraße 12, Musterstadt", font=font, fill=120)
+    draw.text((20, 58), "Anschrift: Musterstraße 12, Ulm", font=font, fill=120)
     px = img.load()
     for _ in range(int(900 * 260 * 0.04)):
         px[random.randrange(900), random.randrange(260)] = random.choice((60, 250))

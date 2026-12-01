@@ -1645,7 +1645,7 @@ def _degraded_scan(path: Path) -> None:
     except OSError:
         font = ImageFont.load_default(size=14)
     draw.text((20, 30), "Name: Erika Mustermann", font=font, fill=120)
-    draw.text((20, 58), "Anschrift: Musterstraße 12, Leipzig", font=font, fill=120)
+    draw.text((20, 58), "Anschrift: Musterstraße 12, Ulm", font=font, fill=120)
     px = img.load()
     for _ in range(int(900 * 260 * 0.04)):
         px[random.randrange(900), random.randrange(260)] = random.choice((60, 250))
@@ -1691,7 +1691,7 @@ def test_signature_vector_drawing_removed_from_pdf(tmp_path):
     page = doc.new_page()
     page.insert_text((50, 100), SIGNATURE_BODY, fontsize=9)
     page.draw_line((320, 700), (520, 700), width=0.7)
-    page.insert_text((50, 715), "Leipzig, 07.11.2025", fontsize=10)
+    page.insert_text((50, 715), "Musterstadt, 07.11.2025", fontsize=10)
     page.insert_text((330, 715), "Unterschrift Käufer", fontsize=10)
     shape = page.new_shape()
     points = _scribble(335, 660, 150, 30)
@@ -1725,7 +1725,7 @@ def test_signature_in_scan(tmp_path):
     draw.text((60, 80), "Die Unterschrift des Notars wird durch Siegel und Datum", font=font, fill="black")
     draw.text((60, 120), "auf der letzten Seite dieser Urkunde bestätigt.", font=font, fill="black")
     draw.line([(660, 760), (1100, 760)], fill="black", width=2)
-    draw.text((60, 770), "Leipzig, 07.11.2025", font=font, fill="black")
+    draw.text((60, 770), "Musterstadt, 07.11.2025", font=font, fill="black")
     draw.text((680, 770), "Unterschrift", font=font, fill="black")
     draw.line([(x * 2.6 - 200, y * 2.6 - 1100) for x, y in _scribble(335, 660, 150, 30)], fill=(20, 20, 120), width=4)
     draw.text((60, 1000), "Unterschrift:", font=font, fill="black")
@@ -2047,9 +2047,9 @@ def test_date_in_file_name():
 
 
 @pytest.mark.parametrize("text, value", [
-    ("wohnhaft Lindenstraße 5-7 in Leipzig", "Lindenstraße 5-7"),
-    ("wohnhaft Lindenstraße 5 / 7a in Leipzig", "Lindenstraße 5 / 7a"),
-    ("Lindenstr.5 in Leipzig", "Lindenstr.5"),
+    ("wohnhaft Lindenstraße 5-7 in Musterstadt", "Lindenstraße 5-7"),
+    ("wohnhaft Lindenstraße 5 / 7a in Musterstadt", "Lindenstraße 5 / 7a"),
+    ("Lindenstr.5 in Musterstadt", "Lindenstr.5"),
 ])
 def test_street_pattern_house_number_ranges(text, value):
     assert found([], text, patterns=[p for p in PATTERNS if p.name == "strasse"]) == [value]
@@ -2130,7 +2130,7 @@ def test_csv_bank_export_is_redacted(tmp_path):
     """Kontoumsätze als CSV (oft Windows-1252): Treffer → Platzhalter, sonst bleibt alles gleich."""
     src = tmp_path / "umsaetze.csv"
     lines = ["Buchungstag;Empfänger;IBAN;Betrag", f"01.02.2026;Erika Mustermann;{IBAN};-1.234,56",
-             "02.02.2026;Stadtwerke Leipzig;;-89,00"]
+             "02.02.2026;Stadtwerke Musterstadt;;-89,00"]
     src.write_bytes("\r\n".join(lines).encode("cp1252"))
     m = Matcher(terms(("Erika Mustermann", "NAME"), (IBAN, "IBAN")))
     report = process(src, m, tmp_path / "out.csv", None)

@@ -620,6 +620,8 @@ Time Machine) bleiben dort lesbar – dagegen helfen FileVault und verschlüssel
 - Geburtsdaten ohne Beschriftung werden nicht automatisch erkannt – als Begriff eintragen.
 - Die tolerante Scan-Suche schwärzt gelegentlich ein ähnliches Wort mit. Dafür gibt es die Ausnahmen.
 - Word-, Excel- und ähnliche Dateien werden nicht geschwärzt – vorher als PDF speichern.
+- **QR-Codes** (z. B. GiroCode auf Rechnungen) werden nicht ausgelesen – sie können eine IBAN oder einen Namen
+  enthalten. Bei Bedarf als Ausschnitt selbst prüfen.
 - PyMuPDF ist auf `<2` festgelegt: In 2.2 (MuPDF 1.28.6) verrutscht beim Schwärzen der Rest der Zeile. Die
   eingebaute Positionsprüfung würde das erkennen und die Datei zurückhalten.
 
@@ -641,18 +643,30 @@ Time Machine) bleiben dort lesbar – dagegen helfen FileVault und verschlüssel
 
 ## Vergleich mit ähnlichen Projekten
 
-Stand November 2026, nach den Projektseiten (nicht selbst getestet):
+Stand Dezember 2026, nach den Projektseiten (nicht selbst getestet):
 
-| Projekt | Ansatz | Was DiB davon übernommen hat | Was DiB zusätzlich bietet |
+| Projekt | Ansatz | Gemeinsam bzw. von dort übernommen | Was DiB zusätzlich bietet |
 |---|---|---|---|
+| [Schwärzsiegel](https://github.com/schwaerzsiegel/schwaerzsiegel) | Windows-App, Regeln mit Prüfziffern + GLiNER + optional lokales LLM, echte Schwärzung, Prüfbericht, Pseudonymisierung mit Zuordnungstabelle (AGPL, Paket kostenpflichtig) | Unterschriften auf Scans, Vektorgrafik entfernen, Export nur nach bestandener Prüfung | macOS, Rückübersetzung von KI-Antworten, feste Platzhalter über alle Dokumente, Begriffs-Datenbank, Kästchen-Formulare, CSV, Claude-Code-Skill |
+| [PDF-Anonymizer](https://github.com/Alex8791-cyber/PDF-Anonymizer) | Windows-GUI, spaCy + Regex mit IBAN-/Steuer-ID-Prüfung, Platzhalter `[PERSON A]` | (gleiche Idee: Prüfziffern, Warnung bei unlesbaren Scan-Seiten, Ausnahmen) | Rückübersetzung, Kontext-Muster, Bildverbesserung, gedrehte Scans, zweite Nachprüfung mit pypdf |
+| [pdf-pii-redactor](https://github.com/mekanxy-art/pdf-pii-redactor) | Streamlit-Oberfläche + CLI, Regex mit Prüfziffern + spaCy, nur Balken | (gleiche Idee: eigene Begriffe, Nachprüfung) | Platzhalter mit Rückübersetzung, OCR-tolerante Suche, Mac-App, Inbox-Workflow |
+| [Obscura](https://github.com/treygoff24/obscura) | macOS-App + CLI, nur Stichwörter, OCR Englisch/Spanisch, „Deep Verify“ | Nachschwärzen bei der Nachprüfung | deutsche Muster und Prüfziffern, Namenserkennung, Platzhalter, Formularfelder |
+| [pdf-scan](https://github.com/kw39/pdf-scan) | Browser-Oberfläche, PaddleOCR, Seiten werden als Bild neu aufgebaut, erkennt QR-Codes und Wasserzeichen | gedrehte und kopfüber eingescannte Seiten lesen | deutsche Daten, durchsuchbarer Text bleibt erhalten, KI-Text, Rückübersetzung |
 | [document-anonymizer](https://github.com/JuliusScheuerer/document-anonymizer) | deutsche Muster + Presidio/spaCy, Web-Oberfläche, echte PDF-Schwärzung | Namenserkennung per spaCy, Ausweisnummer mit Prüfziffer, Straßenmuster, Prüfschritt vor dem Schwärzen, Eigenschaftstests (Hypothesis) | OCR für Scans/Fotos, echte Steuer-ID-Prüfziffer, feste Platzhalter + Rückübersetzung, Begriffs-Datenbank, Nachprüfung |
 | [GoCalma](https://github.com/kilchwein/GoCalma) | Muster + mehrsprachiges BERT + OCR, Web-App mit Prüfschritt | Prüfschritt (Vorschau) | Kontext-Muster, Mac-App, Inbox-Workflow |
-| [LocalRedact](https://pypi.org/project/localredact/) | regelbasiert, strenge Nachprüfung mit zwei PDF-Bibliotheken | zweite Nachprüfung mit pypdf | Deutsch, OCR-Toleranz, Namenserkennung |
+| [LocalRedact](https://github.com/1aifanatic/localredact) | deterministische Regeln, Anweisungen auf Englisch, strenge Nachprüfung, keine umkehrbare Zuordnung (Alpha) | zweite Nachprüfung mit pypdf | Deutsch, OCR-Toleranz, Namenserkennung, Platzhalter |
 | [scrubfile](https://pypi.org/project/scrubfile/) | Presidio + spaCy (Englisch), CLI, MCP-Server, Vorschau | – | deutsche Daten, Rückübersetzung |
 | [prompt-anonymizer](https://pypi.org/project/prompt-anonymizer/), PrivAiTe | Proxy zwischen Chat und KI mit Rückübersetzung | – | Dokumente statt Chat-Text |
 
-Bewusst **nicht** übernommen: Ersatz durch erfundene Namen (erschwert die Rückübersetzung) und automatisches
-Schwärzen aller Modell-Treffer (zu viele Fehltreffer wie „Bruttoarbeitslohn“).
+**Was DiB nach diesem Vergleich als einziges kombiniert:** Schwärzen von PDFs, Scans, Fotos und CSV-Dateien
+**und** Rückübersetzen der KI-Antwort – mit festen Platzhaltern über alle Dokumente (`[NAME_1]` ist überall
+dieselbe Person), einer eigenen Begriffs-Datenbank mit OCR-toleranter Suche, deutschen Kästchen-Formularen,
+verschlüsselter Zuordnung und einem Claude-Code-Skill, der Projektordner schwärzt, bevor die KI sie liest.
+
+Bewusst **nicht** übernommen: Ersatz durch erfundene Namen (erschwert die Rückübersetzung), automatisches
+Schwärzen aller Modell-Treffer (zu viele Fehltreffer wie „Bruttoarbeitslohn“) und das Umwandeln ganzer Seiten
+in Bilder (die KI bräuchte dann selbst wieder OCR). Noch offen: Inhalte von **QR-Codes** (z. B. GiroCode auf
+Rechnungen) werden nicht ausgelesen – sie können eine IBAN enthalten.
 
 ## Entwicklung
 

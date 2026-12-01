@@ -1,0 +1,5 @@
+Auftragskonto;Buchungstag;Beguenstigter/Zahlungspflichtiger;IBAN;Verwendungszweck;Betrag;Waehrung
+[IBAN_1];30.12.2025;Mustermann & Söhne GmbH;[IBAN];Lohn/Gehalt 12/2025;3.215,40;EUR
+[IBAN_1];02.01.2026;Stadtwerke Musterstadt;[IBAN];Abschlag Strom Kd.-Nr. [KUNDENNUMMER];-89,00;EUR
+[IBAN_1];05.01.2026;Max [NAME_2];[IBAN];Miete Garage Januar;-60,00;EUR
+[IBAN_1];09.01.2026;Fachbuchhandlung Beispiel;[IBAN];Steuerrecht Fachbuch;-49,90;EUR

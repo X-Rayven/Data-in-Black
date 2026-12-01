@@ -12,14 +12,18 @@ import hashlib
 import json
 import shutil
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .matcher import Matcher, Namer
-from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
+from .redact import (IMAGE_SUFFIXES, OTHER_DOCUMENT_SUFFIXES, PDF_SUFFIXES, TEXT_SUFFIXES, Report,
+                     output_suffix, process, safe_filename)
 
 ORIGINALS_DIR = "_originale"
 MANIFEST = ".data-black.json"  # geschwärzte Dateien (Pfad → Prüfsumme), damit nichts doppelt läuft
+# Nur PDFs und Bilder – Textdateien eines Projekts (README, Notizen, Code) bleiben unberührt.
+SUFFIXES = PDF_SUFFIXES | IMAGE_SUFFIXES
 
 
 @dataclass
@@ -27,14 +31,16 @@ class FolderResult:
     done: list[tuple[Path, Report]] = field(default_factory=list)   # (neuer Pfad, Bericht)
     failed: list[tuple[Path, str]] = field(default_factory=list)    # (geschwärzter Name, Grund)
     already: list[Path] = field(default_factory=list)               # schon früher geschwärzt
+    # Andere Dokumente (Word, Excel, CSV, …), die nicht geschwärzt wurden: Endung → Anzahl
+    unchecked: Counter = field(default_factory=Counter)
 
 
-def candidates(folder: Path) -> list[Path]:
+def candidates(folder: Path, suffixes: set[str] = SUFFIXES) -> list[Path]:
     """Alle PDFs/Bilder im Ordner – ohne _originale/, versteckte Ordner und Dateien."""
     files = []
     for f in sorted(folder.rglob("*")):
         rel = f.relative_to(folder)
-        if (f.is_file() and f.suffix.lower() in SUPPORTED_SUFFIXES and rel.parts[0] != ORIGINALS_DIR
+        if (f.is_file() and f.suffix.lower() in suffixes and rel.parts[0] != ORIGINALS_DIR
                 and not any(part.startswith(".") for part in rel.parts)):
             files.append(f)
     return files
@@ -47,6 +53,7 @@ def redact_folder(folder: Path, matcher: Matcher, namer: Namer | None = None, oc
     manifest = _load_manifest(store)
     result = FolderResult()
     files = candidates(folder)
+    result.unchecked.update(f.suffix.lower() for f in candidates(folder, TEXT_SUFFIXES | OTHER_DOCUMENT_SUFFIXES))
 
     for index, src in enumerate(files, 1):
         rel = src.relative_to(folder)

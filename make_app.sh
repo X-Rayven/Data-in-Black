@@ -30,18 +30,22 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <!-- PDFs und Bilder aufs App-Symbol ziehen → werden in die Inbox kopiert.
-       Rang "Alternate": DiB wird dadurch nicht zum Standardprogramm für PDFs. -->
+  <!-- PDFs, Bilder und Textdateien (CSV) aufs App-Symbol ziehen → werden in die Inbox kopiert.
+       Rang "Alternate": DiB wird dadurch nicht zum Standardprogramm für diese Dateien. -->
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
-      <key>CFBundleTypeName</key><string>PDF oder Bild</string>
+      <key>CFBundleTypeName</key><string>PDF, Bild oder Text</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key>
       <array>
         <string>com.adobe.pdf</string>
         <string>public.image</string>
+        <string>public.plain-text</string>
+        <string>public.comma-separated-values-text</string>
+        <string>public.tab-separated-values-text</string>
+        <string>net.daringfireball.markdown</string>
       </array>
     </dict>
   </array>

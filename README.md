@@ -41,7 +41,9 @@ Dokumente dafür strotzen vor Namen, Adressen, IBANs und Steuer-IDs. **DiB** ent
   „Herr Becker“, „Dr. Jens Hoffmann“. Unsichere Fälle kommen als Vorschlag, nicht blind in den Balken.
 - 👀 **Vorschau vor dem Schwärzen**: sehen, was passieren würde, Fehltreffer mit einem Klick ausnehmen.
 - ⬛ **Echte Schwärzung**: Im PDF wird der Text *entfernt*, nicht nur überdeckt. Bildpixel werden überschrieben.
-- 📷 **Scans und Handyfotos** (auch iPhone-HEIC) per OCR – mit toleranter Suche für Lesefehler.
+- 📷 **Scans und Handyfotos** (auch iPhone-HEIC) per OCR – mit toleranter Suche für Lesefehler, auch
+  quer oder kopfüber eingescannt.
+- 🧮 **Kästchen-Formulare** (z. B. Steuerformulare, `M U S T E R M A N N`) und **CSV-Kontoauszüge**.
 - 🧾 **KI-Text mit Platzhaltern**: `Herrn [NAME_1], IBAN [IBAN_1]` – fest über alle Dokumente.
 - ↩️ **Rückübersetzung**: Die Antwort der KI bekommt mit einem Klick wieder die echten Namen.
 - 🔒 **100 % lokal** – kein Netzwerk, keine Cloud, keine Telemetrie.
@@ -60,13 +62,14 @@ Ein Fenster mit fünf Reitern – als Mac-App ohne Terminal startbar.
 
 ## Beispiele
 
-Im Ordner [`examples/`](examples) liegen zwei **erfundene** Dokumente – jeweils vorher und nachher:
+Im Ordner [`examples/`](examples) liegen drei **erfundene** Dokumente – jeweils vorher und nachher:
 
 | Original | Geschwärzt | KI-Text |
 |---|---|---|
 | [Lohnsteuerbescheinigung (PDF)](examples/vorher/Lohnsteuerbescheinigung_Erika_Mustermann_2025.pdf) | [PDF](examples/nachher/Lohnsteuerbescheinigung_%5BNAME_1%5D_2025.pdf) | [.txt](examples/nachher/Lohnsteuerbescheinigung_%5BNAME_1%5D_2025.txt) |
 | [Steuerbescheid (Scan)](examples/vorher/Steuerbescheid_Scan.png) | [PNG](examples/nachher/Steuerbescheid_Scan.png) | [.txt](examples/nachher/Steuerbescheid_Scan.txt) |
-| | | [KI-Paket (beide)](examples/nachher/KI-Paket.md) |
+| [Kontoumsätze (CSV)](examples/vorher/Umsaetze_Girokonto_2025.csv) | [CSV](examples/nachher/Umsaetze_Girokonto_2025.csv) | die CSV selbst |
+| | | [KI-Paket (alle drei)](examples/nachher/KI-Paket.md) |
 
 Achte auf die Details:
 
@@ -74,7 +77,9 @@ Achte auf die Details:
 - „Musterstr. 12“ wird über den Begriff „Musterstraße 12“ gefunden, „14. März 1985“ über „14.03.1985“.
 - Die **Versichertennummer** steht in keiner Begriffsliste – sie wird über ihre Beschriftung erkannt.
 - Der Arbeitgeber „Mustermann &amp; Söhne GmbH“ bleibt dank **Ausnahme** stehen.
-- `[NAME_1]` und `[IBAN_1]` sind in beiden Dokumenten **dieselben** – die KI erkennt den Zusammenhang.
+- `[NAME_1]` und `[IBAN_1]` sind in allen Dokumenten **dieselben** – die KI erkennt den Zusammenhang.
+- Die eigene IBAN steht in der Datenbank → `[IBAN_1]` (rückübersetzbar). Fremde IBANs in den Kontoumsätzen
+  findet das Muster → `[IBAN]` ohne Nummer; Beträge, Daten und Verwendungszwecke bleiben lesbar.
 
 <p align="center">
   <img src="assets/vorher-nachher-scan.png" alt="Gescannter Steuerbescheid vorher und nachher" width="760">
@@ -162,7 +167,7 @@ Ideal, um neue Begriffe oder Ausnahmen auszuprobieren, ohne ein Dokument zu vera
 |---|---|
 | **Ordner / Anderer Ordner …** | Ablage mit `inbox/`, `output/`, `originals/` – die Wahl wird gemerkt |
 | **Inbox / Output / Originale öffnen** | öffnet den Ordner im Finder |
-| **Dateien hinzufügen …** | *kopiert* PDFs und Bilder in die Inbox (das Original bleibt, wo es war) |
+| **Dateien hinzufügen …** | *kopiert* PDFs, Bilder und Textdateien in die Inbox (das Original bleibt, wo es war) |
 | **Automatisch** | schwärzt neue Dateien in der Inbox selbstständig (siehe unten) |
 | **KI-Text (.txt) erzeugen** | legt zu jeder Datei eine `.txt` mit Platzhaltern an |
 | **Vorschau …** | zeigt, was geschwärzt würde – ohne etwas zu schreiben (siehe unten) |
@@ -178,7 +183,7 @@ Ausnahme)“** wählen. Darunter stehen **mögliche weitere Namen**, die das Spr
 nicht eindeutig genug zum automatischen Schwärzen sind (z. B. ein einzelner Vorname). Markieren und
 **„Als Begriff übernehmen“** – ab dann werden sie geschwärzt.
 
-**Dateien aufs App-Symbol ziehen:** PDFs und Bilder auf `DiB.app` im Dock oder Finder ziehen
+**Dateien aufs App-Symbol ziehen:** PDFs, Bilder und Textdateien (z. B. CSV) auf `DiB.app` im Dock oder Finder ziehen
 (oder Rechtsklick → „Öffnen mit“ → DiB) – sie werden in die Inbox kopiert, und das Programm springt
 zum Reiter „Schwärzen“. DiB wird dadurch *nicht* zum Standardprogramm für PDFs.
 
@@ -228,7 +233,15 @@ Vorschläge: NAME, ADRESSE, GEBURTSDATUM, KONTO, VERTRAG, ARBEITGEBER, KENNZEICH
   Dateinamen speichert („u“ + Trema). Akzente ebenso: „René“ findet auch „Rene“.
 - **Straßen:** „Musterstraße 12“ findet auch „Musterstrasse 12“ und „Musterstr. 12“ – und umgekehrt.
 - **Datum:** „14.03.1985“ findet auch „14.3.1985“, „14.03.85“, „14. März 1985“, „14. Mär. 1985“,
-  „14/03/1985“ und „1985-03-14“.
+  „14/03/1985“ und „1985-03-14“ – auch im Dateinamen (`Scan_1985-03-14.pdf`).
+- **Genitiv:** „Mustermann“ findet auch „Mustermanns Antrag“, „Erikas Konto“ und „Mustermann's“.
+- **Zeilenumbrüche:** „Becker-Wolff“ auch als „Becker-⏎Wolff“, „Mustermann“ auch mit Silbentrennung
+  („Muster-⏎mann“) oder weichem Trennzeichen aus PDFs.
+- **Kästchen und gesperrte Schrift:** Formulare mit einem Kästchen pro Zeichen (Steuerformulare,
+  Überweisungsträger) und Sperrschrift („M U S T E R M A N N“) – für Begriffe *und* Muster (IBAN im
+  Kästchenfeld).
+- **Telefonnummern:** „+49 171 1234567“ findet auch „0171 1234567“, „0049 171 …“, „+49 (0)171 …“ und
+  „(0171) 1234567“ – und umgekehrt.
 - **Scans und Fotos** (OCR): typische Verwechslungen (`rn`↔`m`, `l`↔`I`↔`1`, `0`↔`O`, `ß`↔`B` …) und
   1 falsches Zeichen bei 5–8 Buchstaben, 2 ab 9. Wörter bis 4 Buchstaben bleiben exakt (sonst träfe „Kurt“
   auch „Kurs“).
@@ -262,7 +275,7 @@ Anzeigen: `data-black patterns`. Auswahl beim Schwärzen: `--muster alle` (Stand
 | `steuernummer` | `[STEUERNUMMER]` | Steuernummer | `123/456/78901` |
 | `svnr` | `[SV_NUMMER]` | Sozialversicherungs-/Rentenversicherungsnummer | `12 010185 M 123` |
 | `telefon` | `[TELEFON]` | Telefonnummern | `030 1234567`, `+49 171 1234567` |
-| `strasse` | `[ADRESSE]` | Straße mit Hausnummer (auch ohne Eintrag in der Datenbank) | `Lindenallee 15a`, `Karl-Marx-Straße 7` |
+| `strasse` | `[ADRESSE]` | Straße mit Hausnummer (auch ohne Eintrag in der Datenbank) | `Lindenallee 15a`, `Karl-Marx-Straße 7`, `Lindenstr.5-7` |
 | `kreditkarte` | `[KREDITKARTE]` | Kreditkartennummern (Luhn-Prüfung) | `4111 1111 1111 1111` |
 
 **Kontext-Muster** – geschwärzt wird nur der *Wert* hinter der Beschriftung, die Beschriftung bleibt für die
@@ -344,12 +357,19 @@ data-black/
   **nachgeschwärzt** und erneut geprüft – bis zu zweimal, mit ⚠-Hinweis. Bleibt danach etwas übrig, nur pypdf
   findet es, oder steht verbliebener Text nicht mehr an seiner alten Position, wird die Ausgabe verworfen und
   das Original bleibt in der Inbox (Status ✗).
-- **Bildverbesserung** bei OCR-Sicherheit unter 80 %: zusätzliche Durchgänge auf aufbereiteten Kopien
-  (vergrößert, Kontrast ausgeglichen, Schwarz-Weiß ohne Hintergrundmuster und Rauschen). Sie dienen nur
-  zum Lesen – geschwärzt wird im Original. Die Treffer aller Durchgänge zählen.
+- **Bildverbesserung** bei OCR-Sicherheit unter 80 %: Zuerst wird geprüft, ob das Blatt **quer oder
+  kopfüber** liegt (dann wird gedreht gelesen, geschwärzt wird an der richtigen Stelle im Original). Danach
+  zusätzliche Durchgänge auf aufbereiteten Kopien (vergrößert, Kontrast ausgeglichen, Schwarz-Weiß ohne
+  Hintergrundmuster und Rauschen). Sie dienen nur zum Lesen – geschwärzt wird im Original. Die Treffer aller
+  Durchgänge zählen.
+- **KI-Text passend zu den Balken:** Hat ein anderer OCR-Durchgang einen Namen gefunden, den der Text für
+  die KI verlesen enthält („Enika Musternarm“), bekommt auch die verlesene Fassung den Platzhalter.
 - **⚠-Hinweis**, wenn auch der beste Durchgang unter 80 % bleibt oder gar kein Text erkannt wurde.
 - Es wird nie etwas überschrieben – bei gleichem Namen entsteht `bescheid (2).pdf`.
 - **Datei- und Ordnernamen** in `output/` werden ebenfalls geschwärzt; die Originale behalten ihren Namen.
+- **Textdateien** (`.txt`, `.csv`, `.tsv`, `.md`, z. B. Kontoumsätze): Treffer werden durch Platzhalter ersetzt,
+  Zeichensatz und Zeilenenden bleiben – die Datei ist zugleich der KI-Text. Word, Excel & Co. bleiben mit
+  dem Hinweis „bitte als PDF speichern“ in der Inbox.
 - Versteckte Dateien und Office-Sperrdateien (`~$…`) werden ignoriert.
 - **KI-Paket:** alle KI-Texte eines Durchlaufs in einer Datei – im Fenster „KI-Texte kopieren“, im Terminal
   `data-black inbox --paket` (schreibt `output/KI-Paket_JJJJ-MM-TT_HH-MM.md`).
@@ -372,11 +392,15 @@ Was passiert:
 
 1. Claude startet **nur das Programm** `data-black ordner <Projektordner>` – und tut sonst nichts: kein Öffnen,
    Lesen oder Auflisten von Dateien, weder vorher noch nachher.
-2. Geschwärzt wird **nur, was in deiner Begriffs-Datenbank steht**. Eingebaute Muster sind aus – fremde IBANs,
-   Telefonnummern oder Adressen (z. B. des Handwerkers auf einer Rechnung) bleiben lesbar. Bei leerer
-   Datenbank wird nichts verändert.
+2. Geschwärzt wird, was in deiner **Begriffs-Datenbank** steht – nummeriert und rückübersetzbar
+   (`[NAME_1]`) –, dazu alles, was die **eingebauten Muster** finden, mit Platzhalter ohne Nummer (`[IBAN]`,
+   `[NAME]`). Sollen fremde IBANs, Telefonnummern oder Adressen (z. B. des Handwerkers auf einer Rechnung)
+   lesbar bleiben: `/schwaerzen --muster keine` (nur Datenbank). Bei leerer Datenbank schwärzen nur die Muster.
 3. Jede PDF- und Bilddatei (auch in Unterordnern, auch Fotos von Belegen) wird geschwärzt und **ersetzt das
-   Original an seinem Platz**; Dateinamen werden mitgeschwärzt (`Bescheid_[NAME_1].pdf`).
+   Original an seinem Platz**; Dateinamen werden mitgeschwärzt (`Bescheid_[NAME_1].pdf`). Textdateien des
+   Projekts (Notizen, README, Code) bleiben unberührt. Word-, Excel-, CSV- und ähnliche Dokumente meldet das
+   Programm nur als Anzahl („⚠ Nicht geschwärzt (anderes Format): 2× .csv“) – sie können private Daten
+   enthalten; als PDF speichern oder über die Inbox schwärzen.
 4. Die Originale wandern nach **`_originale/`** im Projektordner – ebenso Dateien, die sich nicht sicher
    schwärzen ließen.
 5. Claude meldet die Zusammenfassung des Programms (Anzahlen, nie Werte). Damit ist der Skill beendet –
@@ -414,6 +438,8 @@ DiB schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit an die 
 | Text im PDF | wird **entfernt** (nicht nur schwarz überdeckt); Beträge, Tabellenlinien und Layout bleiben |
 | Ausgefüllte **Formularfelder**, Kommentare | werden in die Seite übernommen und dann geschwärzt |
 | **Scans**, Seiten aus Bildern | OCR in drei Durchgängen (bei schlechter Qualität weitere auf aufbereiteten Bildern), Bildpixel werden überschrieben |
+| **Quer oder kopfüber** eingescannte Seiten und Fotos | werden erkannt und gedreht gelesen – geschwärzt wird an der richtigen Stelle |
+| **Kästchen-Formulare** (ein Zeichen pro Feld) | werden zusätzlich zusammengefasst gelesen („MUS T ERMANN“ → „MUSTERMANN“) |
 | **Eingebettete Bilder** auf digitalen Seiten (z. B. eingefügter Scan) | werden per OCR gelesen und geschwärzt; ihr Text erscheint im KI-Text als `[Bild]` |
 | In Streifen **gekachelte Scans** | werden als ganze Seite gelesen – kein Name wird an einer Grenze zerschnitten |
 | Schrift als **Vektorgrafik**, Schriften ohne lesbare Kodierung | werden erkannt und per OCR gelesen |
@@ -431,6 +457,8 @@ DiB schaut nicht nur auf den sichtbaren Text, sondern auf alles, was mit an die 
 | PNG, JPG/JPEG, BMP, WEBP, TIFF (einseitig) | gleiches Format |
 | TIFF mehrseitig (Scanner) | PDF |
 | HEIC/HEIF (iPhone, nur macOS) | JPG |
+| TXT, CSV, TSV, MD | gleiches Format, Zeichensatz bleibt (nur Inbox, `redact`, `scan` – nicht im Skill) |
+| Word, Excel, PowerPoint, Pages, Numbers, E-Mails | nicht unterstützt – bitte als PDF speichern |
 
 ## Kommandozeile – alle Befehle
 
@@ -481,7 +509,7 @@ Nur der Begriff pro Zeile reicht auch – die Kategorie kommt dann aus `-k`, die
 | `data-black inbox --ohne-text` | keine `.txt`-Dateien erzeugen |
 | `data-black inbox --beobachten` | weiterlaufen und neue Dateien automatisch schwärzen (Ende mit Ctrl+C) |
 | `data-black inbox --beobachten --intervall 10` | alle 10 statt 5 Sekunden nachsehen |
-| `data-black ordner ~/Steuer/2025` | Projektordner **direkt** schwärzen: Dateien ersetzen, Originale → `_originale/` (der [Skill](#claude-code-skill-schwaerzen) nutzt `--muster keine`) |
+| `data-black ordner ~/Steuer/2025` | Projektordner **direkt** schwärzen (PDFs und Bilder): Dateien ersetzen, Originale → `_originale/` (das nutzt der [Skill](#claude-code-skill-schwaerzen)) |
 | `data-black ordner ~/Steuer/2025 --wiederherstellen` | rückgängig: Originale zurück, geschwärzte Fassungen entfernen |
 | `data-black scan datei.pdf ordner/` | nur anzeigen, was gefunden würde – schreibt nichts |
 | `data-black redact datei.pdf --text` | einzelne Datei; Ergebnis daneben als `…_geschwaerzt.pdf` (+ `.txt`) |
@@ -571,6 +599,9 @@ Umgebungsvariable `DATA_BLACK_PASSWORT`.
 Mehrere Programme gleichzeitig (App offen, `/schwaerzen` läuft) sind kein Problem: Vor jedem Speichern wird der
 neueste Stand geladen, eine Dateisperre verhindert, dass sich Änderungen gegenseitig überschreiben.
 
+Verschlüsselt wird ab dem Einschalten: Ältere, unverschlüsselte Stände in bereits vorhandenen Backups (z. B.
+Time Machine) bleiben dort lesbar – dagegen helfen FileVault und verschlüsselte Backups.
+
 > **Passwort vergessen = Daten weg.** Es gibt keine Hintertür. Sichere deine Begriffe zusätzlich als CSV
 > (die Sicherung ist unverschlüsselt – gut aufbewahren) oder merke das Passwort im Schlüsselbund.
 
@@ -583,11 +614,12 @@ neueste Stand geladen, eine Dateisperre verhindert, dass sich Änderungen gegens
   eingetragen hast, bleibt stehen.** Prüfe neue Dokumentarten anfangs kurz – der Reiter „Testen“ hilft.
 - **Bei Scans hängt alles an der OCR-Qualität.** Was nicht erkannt wird, kann nicht geschwärzt werden – das
   Bild zeigt es trotzdem. Bei einem ⚠ die Datei selbst ansehen. Am besten mit 300 dpi scannen.
-  Handschrift und Unterschriften werden praktisch nicht erkannt.
+  Handschrift wird nicht gelesen; Unterschriften werden nur neben einer Beschriftung wie „Unterschrift“
+  geschwärzt (siehe [Muster](#eingebaute-muster)).
 - Kontext-Muster erkennen nur Werte direkt hinter der Beschriftung auf derselben Zeile.
 - Geburtsdaten ohne Beschriftung werden nicht automatisch erkannt – als Begriff eintragen.
 - Die tolerante Scan-Suche schwärzt gelegentlich ein ähnliches Wort mit. Dafür gibt es die Ausnahmen.
-- Über einen Zeilenumbruch **getrennte** Wörter („Muster-⏎mann“) werden nicht gefunden.
+- Word-, Excel- und ähnliche Dateien werden nicht geschwärzt – vorher als PDF speichern.
 - PyMuPDF ist auf `<2` festgelegt: In 2.2 (MuPDF 1.28.6) verrutscht beim Schwärzen der Rest der Zeile. Die
   eingebaute Positionsprüfung würde das erkennen und die Datei zurückhalten.
 
@@ -619,9 +651,8 @@ Stand November 2026, nach den Projektseiten (nicht selbst getestet):
 | [scrubfile](https://pypi.org/project/scrubfile/) | Presidio + spaCy (Englisch), CLI, MCP-Server, Vorschau | – | deutsche Daten, Rückübersetzung |
 | [prompt-anonymizer](https://pypi.org/project/prompt-anonymizer/), PrivAiTe | Proxy zwischen Chat und KI mit Rückübersetzung | – | Dokumente statt Chat-Text |
 
-Bewusst **nicht** übernommen: Ersatz durch erfundene Namen (erschwert die Rückübersetzung), automatisches
-Schwärzen aller Modell-Treffer (zu viele Fehltreffer wie „Bruttoarbeitslohn“), Verschlüsselung der Datenbank
-mit Passwort (dafür: FileVault).
+Bewusst **nicht** übernommen: Ersatz durch erfundene Namen (erschwert die Rückübersetzung) und automatisches
+Schwärzen aller Modell-Treffer (zu viele Fehltreffer wie „Bruttoarbeitslohn“).
 
 ## Entwicklung
 

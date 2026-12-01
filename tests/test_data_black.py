@@ -5,7 +5,7 @@ from pathlib import Path
 import pymupdf
 import pytest
 from hypothesis import given, strategies as st
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from data_black.cli import main
 from data_black.db import Term, TermDB, guess_kind
@@ -1940,3 +1940,261 @@ def test_ask_text_really_opens_on_this_tk(tmp_path):
     root.after(500, lambda: next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel)).destroy())
     assert gui.ask_text(root, "Test", "Abbrechen:") is None
     root.destroy()
+
+
+# --------------------------------------------------------------------------- Schreibweisen im Dokument
+
+@pytest.mark.parametrize("text, expected", [
+    ("Frau Mustermanns Antrag", "Mustermanns"),
+    ("Erikas Konto", "Erikas"),
+    ("Mustermann's Antrag", "Mustermann's"),
+    ("MUSTERMANNS ANTRAG", "MUSTERMANNS"),
+])
+def test_genitive_names(text, expected):
+    assert found(["Erika", "Mustermann"], text) == [expected]
+
+
+def test_genitive_does_not_reach_into_other_words():
+    assert found(["Mustermann"], "Mustermannstraße, Mustermannsche") == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Frau Sabine Becker-\nWolff wohnt", "Sabine Becker-\nWolff"),     # Doppelname am Zeilenende
+    ("Frau Erika Muster-\nmann wohnt", "Erika Muster-\nmann"),         # Silbentrennung
+    ("Frau Erika Muster­mann wohnt", "Erika Muster­mann"),   # weiches Trennzeichen aus PDFs
+])
+def test_names_broken_across_lines(text, expected):
+    for ocr in (False, True):
+        assert found(["Erika Mustermann", "Sabine Becker-Wolff"], text, ocr) == [expected]
+
+
+def test_real_hyphenation_elsewhere_stays():
+    assert found(["Erika Mustermann"], "Die Steuer-\nerklärung von Erika Mustermann") == ["Erika Mustermann"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("Name: M U S T E R M A N N   E R I K A", ["M U S T E R M A N N", "E R I K A"]),
+    ("Name: E r i k a   M u s t e r m a n n", ["E r i k a   M u s t e r m a n n"]),
+])
+def test_letter_spaced_names(text, expected):
+    assert found(["Erika Mustermann", "Erika", "Mustermann"], text) == expected
+
+
+def test_letter_spaced_patterns():
+    """Kästchen-Felder: auch eingebaute Muster greifen (Prüfsumme statt Fehltreffer)."""
+    iban = " ".join(IBAN.replace(" ", ""))
+    assert found([], f"IBAN {iban} Betrag 1 2 0 1", patterns=PATTERNS[:8]) == [iban]
+
+
+@pytest.mark.parametrize("fontsize", [0, 11])  # 0 = automatisch: liest sich als "MUS T ERMANN ER I K A"
+def test_comb_form_field_is_redacted(tmp_path, fontsize):
+    """Steuerformulare mit Kästchen: ausgefüllte Felder stehen Zeichen für Zeichen gesperrt im PDF."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((50, 60), "Name, Vorname", fontsize=10)
+    for y, value, cells in ((70, "MUSTERMANN ERIKA", 24), (100, IBAN.replace(" ", ""), 22)):
+        w = pymupdf.Widget()
+        w.field_name, w.field_type = f"feld{y}", pymupdf.PDF_WIDGET_TYPE_TEXT
+        w.rect = pymupdf.Rect(50, y, 450, y + 20)
+        w.text_maxlen, w.field_flags = cells, pymupdf.PDF_TX_FIELD_IS_COMB
+        w.field_value = value
+        if fontsize:
+            w.text_fontsize = fontsize
+        page.add_widget(w)
+    page.insert_text((50, 160), "Bruttoarbeitslohn 45.000,00 EUR, Kennziffer 12345678901", fontsize=11)
+    doc.save(tmp_path / "formular.pdf")
+
+    m = Matcher(terms(("Erika", "NAME"), ("Mustermann", "NAME"), (IBAN, "IBAN")))
+    report = process(tmp_path / "formular.pdf", m, tmp_path / "out.pdf", tmp_path / "out.txt")
+    assert report.ok and report.counts() == {"NAME": 2, "IBAN": 1}
+    with pymupdf.open(tmp_path / "out.pdf") as out:
+        fields = out[0].get_text(clip=pymupdf.Rect(40, 65, 460, 125))  # nur noch Platzhalter in den Feldern
+        rest = out[0].get_text()
+    assert set(fields.replace("[NAME_1]", "").replace("[NAME_2]", "").replace("[IBAN_1]", "")) <= set(" \n")
+    assert "Name, Vorname" in rest and "12345678901" in rest
+    ki = (tmp_path / "out.txt").read_text()
+    assert [" ".join(line.split()) for line in ki.split("\n")[2:4]] == ["[NAME_1] [NAME_2]", "[IBAN_1]"]
+
+
+def test_even_spacing_layer_ignores_normal_numbers():
+    """Ziffern in normaler Schrift sind gleich breit, stoßen aber aneinander – keine Kästchen."""
+    from data_black.redact import even_spacing_layer
+
+    doc = pymupdf.open()
+    doc.new_page().insert_text((50, 72), "Steuer-ID 12345678901, Konto 4711081542", fontsize=11)
+    assert even_spacing_layer(doc[0]) is None
+
+
+@pytest.mark.parametrize("entry", ["+49 171 1234567", "0171 1234567", "0049 171 1234567", "+49 (0)171 1234567"])
+@pytest.mark.parametrize("text", ["0171 1234567", "0171/1234567", "(0171) 1234567", "+49 171 1234567",
+                                  "+49 (0) 171 1234567", "0049 171 123 45 67"])
+def test_phone_number_in_any_notation(entry, text):
+    assert guess_kind(entry) == "number"
+    assert found([entry], f"Tel.: {text}, Betrag 1711234567,00") == [text]
+
+
+def test_phone_number_saved_as_text_earlier_is_found():
+    m = Matcher([Term(1, "+49 171 1234567", "text", "TELEFON")])
+    assert [x.text("Tel. 0171 1234567") for x in m.find("Tel. 0171 1234567")] == ["0171 1234567"]
+
+
+def test_date_in_file_name():
+    from data_black.redact import safe_filename
+
+    m = Matcher(terms(("14.03.1985", "GEBURTSDATUM"), ("Erika Mustermann", "NAME")))
+    assert safe_filename("Geburtsurkunde_14.03.1985", m) == "Geburtsurkunde_[GEBURTSDATUM_1]"
+    assert safe_filename("Scan_1985-03-14_Erika_Mustermann", m) == "Scan_[GEBURTSDATUM_1]_[NAME_1]"
+
+
+@pytest.mark.parametrize("text, value", [
+    ("wohnhaft Lindenstraße 5-7 in Musterstadt", "Lindenstraße 5-7"),
+    ("wohnhaft Lindenstraße 5 / 7a in Musterstadt", "Lindenstraße 5 / 7a"),
+    ("Lindenstr.5 in Musterstadt", "Lindenstr.5"),
+])
+def test_street_pattern_house_number_ranges(text, value):
+    assert found([], text, patterns=[p for p in PATTERNS if p.name == "strasse"]) == [value]
+
+
+# --------------------------------------------------------------------------- Scans: Drehung und KI-Text
+
+def test_turned_boxes_map_back_to_the_original():
+    from data_black.redact import _turns
+
+    img = Image.new("L", (300, 200), 255)
+    ImageDraw.Draw(img).rectangle((40, 30, 99, 59), fill=0)
+    for turn, back in _turns(*img.size):
+        box = ImageOps.invert(img.transpose(turn)).getbbox()
+        assert tuple(round(v) for v in back(box)) == (40, 30, 100, 60)
+
+
+def test_rotated_ocr_text_gets_a_slim_margin():
+    """Gedreht gelesener Text: Rand nach der Zeilenhöhe, nicht nach der Länge des Treffers."""
+    from data_black.redact import TextLayer
+
+    layer = TextLayer(ocr=True)
+    for i, c in enumerate("Mustermann"):
+        layer.add(c, (100, 500 - 30 * (i + 1), 140, 500 - 30 * i), 0)   # senkrecht von unten nach oben
+    (x0, y0, x1, y1), = layer.rects_for(0, 10)
+    assert x1 - x0 == pytest.approx(40 * 1.3) and y1 - y0 == pytest.approx(300 + 2 * 0.15 * 40)
+
+
+@needs_tesseract
+@pytest.mark.parametrize("angle", [90, 180])
+def test_rotated_scan_is_read_upright(tmp_path, angle):
+    """Quer oder kopfüber eingescannt: bisher blieb dann alles ungeschwärzt (nur Warnung)."""
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 36)
+    except OSError:
+        font = ImageFont.load_default(size=36)
+    img = Image.new("RGB", (1400, 300), "white")
+    draw = ImageDraw.Draw(img)
+    draw.text((40, 60), "Mietvertrag zwischen Erika Mustermann", font=font, fill="black")
+    draw.text((40, 160), "und der Vermieterin, vertreten durch die Verwaltung", font=font, fill="black")
+    img.rotate(angle, expand=True).save(tmp_path / "scan.png")
+
+    m = Matcher(terms(("Erika Mustermann", "NAME")))
+    report = process(tmp_path / "scan.png", m, tmp_path / "out.png", tmp_path / "out.txt")
+    assert report.ok and report.counts() == {"NAME": 1} and not report.warnings
+    assert (tmp_path / "out.txt").read_text().startswith("Mietvertrag zwischen [NAME_1]")
+    out = Image.open(tmp_path / "out.png").rotate(-angle, expand=True).convert("L")
+    dark = lambda box: sum(1 for v in out.crop(box).getdata() if v < 40) / ((box[2] - box[0]) * (box[3] - box[1]))  # noqa: E731
+    assert dark((420, 65, 780, 100)) > 0.5      # Name geschwärzt …
+    assert dark((40, 160, 1300, 200)) < 0.2     # … die zweite Zeile nicht
+
+
+def test_ki_text_hides_misread_words_under_bars():
+    """Ein anderer OCR-Durchgang fand den Namen; dieser hat ihn verlesen – die KI bekommt den Platzhalter."""
+    from data_black.matcher import local_namer
+    from data_black.redact import TextLayer, ki_text
+
+    layer = TextLayer(ocr=True)
+    x = 0
+    for line, words in enumerate([["Name:", "Enika,", "Musternarm"], ["Betrag", "120,00"]]):
+        x = 0
+        for word in words:
+            for c in word:
+                layer.add(c, (x, 40 * line, x + 10, 40 * line + 20), line)
+                x += 10
+            layer.sep(" ")
+            x += 5
+        layer.sep("\n")
+    bar = ((55, -3, 200, 23), "[NAME_1]")   # Balken über "Enika, Musternarm"
+    m = Matcher(terms(("Erika Mustermann", "NAME")))
+    assert ki_text(layer, m, local_namer(), [bar]).split("\n")[:2] == ["Name: [NAME_1] ", "Betrag 120,00 "]
+    assert ki_text(layer, m, local_namer(), []).startswith("Name: Enika, Musternarm")
+
+
+# --------------------------------------------------------------------------- Textdateien und andere Formate
+
+def test_csv_bank_export_is_redacted(tmp_path):
+    """Kontoumsätze als CSV (oft Windows-1252): Treffer → Platzhalter, sonst bleibt alles gleich."""
+    src = tmp_path / "umsaetze.csv"
+    lines = ["Buchungstag;Empfänger;IBAN;Betrag", f"01.02.2026;Erika Mustermann;{IBAN};-1.234,56",
+             "02.02.2026;Stadtwerke Musterstadt;;-89,00"]
+    src.write_bytes("\r\n".join(lines).encode("cp1252"))
+    m = Matcher(terms(("Erika Mustermann", "NAME"), (IBAN, "IBAN")))
+    report = process(src, m, tmp_path / "out.csv", None)
+    assert report.ok and report.counts() == {"NAME": 1, "IBAN": 1}
+    assert (tmp_path / "out.csv").read_bytes().decode("cp1252").split("\r\n") == [
+        lines[0], "01.02.2026;[NAME_1];[IBAN_1];-1.234,56", lines[2]]
+    assert report.text_output == tmp_path / "out.csv"  # die Datei ist zugleich der KI-Text
+
+
+def test_text_file_keeps_utf8_without_bom(tmp_path):
+    src = tmp_path / "notiz.md"
+    src.write_text("# Notiz\n\nGespräch mit Frau Müller-Lüdenscheidt\n", encoding="utf-8")
+    process(src, Matcher(terms(("Müller-Lüdenscheidt", "NAME"))), tmp_path / "out.md", None)
+    assert (tmp_path / "out.md").read_bytes() == "# Notiz\n\nGespräch mit Frau [NAME_1]\n".encode("utf-8")
+
+
+def test_inbox_handles_text_and_reports_office_files(tmp_path, capsys):
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Erika Mustermann", "-k", "NAME"])
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "notiz.txt").write_text("Termin mit Erika Mustermann\n", encoding="utf-8")
+    (inbox / "brief.docx").write_bytes(b"PK\x03\x04")
+    assert main(["--db", db, "inbox", str(tmp_path), "--paket"]) == 0
+    out = capsys.readouterr().out
+    assert "brief.docx: Format nicht unterstützt (bitte als PDF speichern)" in out
+    assert (tmp_path / "output" / "notiz.txt").read_text() == "Termin mit [NAME_1]\n"
+    assert not list((tmp_path / "output").glob("notiz (*")) and (tmp_path / "originals" / "notiz.txt").exists()
+    bundle = next((tmp_path / "output").glob("KI-Paket_*.md")).read_text()
+    assert "Termin mit [NAME_1]" in bundle and "Mustermann" not in bundle
+
+
+def test_skill_folder_reports_other_documents_without_names(sample_pdf, tmp_path, capsys):
+    project = tmp_path / "projekt"
+    project.mkdir()
+    shutil.copy(sample_pdf, project / "bescheid.pdf")
+    (project / "Erika_Mustermann_Umsaetze.csv").write_text("Erika Mustermann;1,00\n", encoding="utf-8")
+    (project / "Vertrag_Mustermann.docx").write_bytes(b"PK\x03\x04")
+    (project / "README.md").write_text("Projekt\n", encoding="utf-8")
+    db = str(tmp_path / "t.db")
+    main(["--db", db, "add", "Erika Mustermann", "-k", "NAME"])
+    capsys.readouterr()
+    assert main(["--db", db, "ordner", str(project)]) == 0
+    out = capsys.readouterr().out
+    assert "Nicht geschwärzt (anderes Format): 1× .csv, 1× .docx, 1× .md" in out
+    assert "Mustermann" not in out
+    # Textdateien des Projekts bleiben im Skill unberührt (nur PDFs und Bilder)
+    assert (project / "README.md").read_text() == "Projekt\n"
+    assert (project / "Erika_Mustermann_Umsaetze.csv").exists()
+
+
+def test_term_inside_email_keeps_email_placeholder():
+    """Ein Begriff als kleiner Teil eines anderen Musters bestimmt nicht dessen Platzhalter."""
+    from data_black.patterns import PATTERNS_BY_NAME
+
+    m = Matcher(terms(("Mustermann", "NAME")), [PATTERNS_BY_NAME["email"]])
+    text = "Mail an personal@mustermann-soehne.example oder Herrn Mustermann"
+    assert with_placeholders(text, m.find(text)) == "Mail an [EMAIL] oder Herrn [NAME_1]"
+
+
+def test_ki_bundle_reads_windows_csv(tmp_path):
+    from data_black.inbox import bundle_text, run_inbox
+
+    (tmp_path / "inbox").mkdir()
+    (tmp_path / "inbox" / "umsaetze.csv").write_bytes("Empfänger;Betrag\r\nErika Mustermann;-1,00".encode("cp1252"))
+    result = run_inbox(tmp_path, Matcher(terms(("Erika Mustermann", "NAME"))))
+    assert "Empfänger;Betrag" in bundle_text(result.done) and "[NAME_1];-1,00" in bundle_text(result.done)

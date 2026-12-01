@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .matcher import Matcher, Namer
-from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
+from .redact import SUPPORTED_SUFFIXES, Report, decode_text, output_suffix, process, safe_filename
 
 INBOX, OUTPUT, ORIGINALS = "inbox", "output", "originals"
 
@@ -100,7 +100,8 @@ def bundle_text(reports: list[Report]) -> str:
     for report in reports:
         if report.text_output and report.text_output.exists():
             name = report.output.name if report.output else report.text_output.name
-            parts.append(f"## {name}\n\n{report.text_output.read_text(encoding='utf-8').strip()}\n")
+            text, _ = decode_text(report.text_output.read_bytes())  # CSV-Exporte: oft Windows-1252
+            parts.append(f"## {name}\n\n{text.strip()}\n")
     return "\n".join(parts)
 
 

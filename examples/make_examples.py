@@ -3,7 +3,7 @@
     .venv/bin/python examples/make_examples.py
 
 Ergebnis:
-    examples/vorher/              erfundene Originale
+    examples/vorher/              erfundene Originale (PDF, Scan, Kontoumsätze als CSV)
     examples/nachher/             geschwärzte Dateien + KI-Texte + KI-Paket.md
     examples/beispiel-begriffe.csv  die verwendeten Begriffe (zum Ausprobieren importierbar)
     assets/vorher-nachher-*.png   Vergleichsbilder für die README
@@ -109,12 +109,33 @@ def steuerbescheid_scan(path: Path) -> None:
     img.save(path, optimize=True)
 
 
+def _iban(bank_code: str, account: str) -> str:
+    """Erfundene deutsche IBAN mit gültiger Prüfsumme, in 4er-Blöcken."""
+    bban = bank_code + account.zfill(10)
+    check = 98 - int(bban + "131400") % 97  # "DE" = 13 14, Prüfziffern zunächst 00
+    raw = f"DE{check:02d}{bban}"
+    return " ".join(raw[i:i + 4] for i in range(0, len(raw), 4))
+
+
+def kontoumsaetze(path: Path) -> None:
+    """Kontoumsätze, wie Banken sie als CSV exportieren (Semikolon, Windows-1252)."""
+    rows = [
+        "Auftragskonto;Buchungstag;Beguenstigter/Zahlungspflichtiger;IBAN;Verwendungszweck;Betrag;Waehrung",
+        f"{IBAN};30.12.2025;Mustermann & Söhne GmbH;{_iban('54321000', '7700112')};Lohn/Gehalt 12/2025;3.215,40;EUR",
+        f"{IBAN};02.01.2026;Stadtwerke Musterstadt;{_iban('12030000', '202051')};Abschlag Strom Kd.-Nr. 98765;-89,00;EUR",
+        f"{IBAN};05.01.2026;Max Mustermann;{_iban('10010010', '4433221')};Miete Garage Januar;-60,00;EUR",
+        f"{IBAN};09.01.2026;Fachbuchhandlung Beispiel;{_iban('20050550', '1234567')};Steuerrecht Fachbuch;-49,90;EUR",
+    ]
+    path.write_bytes("\r\n".join(rows).encode("cp1252"))
+
+
 def write_terms() -> None:
     TERMS.write_text(
         "# begriff;kategorie;art – alle Daten erfunden\n"
         "Erika Mustermann;NAME\nErika;NAME\nMustermann;NAME\n"
         "Musterstraße 12;ADRESSE\n12345 Musterstadt;ADRESSE\n"
         "14.03.1985;GEBURTSDATUM\nPN-0815-4711;PERSONALNUMMER\n"
+        f"{IBAN};IBAN\n"
         "Mustermann & Söhne GmbH;;ausnahme\n",
         encoding="utf-8",
     )
@@ -156,6 +177,7 @@ def main() -> None:
     scan = before / "Steuerbescheid_Scan.png"
     lohnsteuerbescheinigung(lohn)
     steuerbescheid_scan(scan)
+    kontoumsaetze(before / "Umsaetze_Girokonto_2025.csv")
     write_terms()
 
     with tempfile.TemporaryDirectory() as tmp:

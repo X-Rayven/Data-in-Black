@@ -43,5 +43,6 @@ geschwärzt) und Anzahlen, nie gefundene Werte. **Dann ist der Skill beendet.**
 | „… mit einem Passwort geschützt und gesperrt“ | Datenbank ist verschlüsselt, Passwort nicht im Schlüsselbund – **nichts** wurde verändert. Der Nutzer soll im Terminal `data-black passwort merken` ausführen oder in der App „Passwort …“ → „Im Schlüsselbund merken“. **Nie** nach dem Passwort fragen. |
 | „Keine Begriffe und keine Muster aktiv“ | Datenbank leer, **nichts** wurde verändert – erst Begriffe eintragen (App → Reiter „Begriffe“) |
 | „… waren schon geschwärzt“ | wurden übersprungen |
+| „⚠ Nicht geschwärzt (anderes Format): …“ | Word-, Excel-, CSV- o. ä. Dateien wurden **nicht** geschwärzt und können private Daten enthalten – dem Nutzer melden, diese Dateien **nicht** öffnen |
 
 Ob und womit danach weitergearbeitet wird, entscheidet der Nutzer in einer eigenen Anweisung.

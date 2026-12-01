@@ -19,7 +19,7 @@ from .db import DEFAULT_DB, PasswordRequired, Term, TermDB, WrongPassword, norma
 from .inbox import INBOX, OUTPUT, ORIGINALS, bundle_text, ensure_folders, inbox_files, run_inbox, snapshot
 from .matcher import Matcher, build_matcher, local_namer, name_suggestions, with_placeholders
 from .patterns import PATTERNS_BY_NAME, iban_problem
-from .redact import SUPPORTED_SUFFIXES, process
+from .redact import OTHER_DOCUMENT_SUFFIXES, SUPPORTED_SUFFIXES, process
 
 DEFAULT_CATEGORIES = ["NAME", "ADRESSE", "GEBURTSDATUM", "IBAN", "KONTO", "VERTRAG",
                       "ARBEITGEBER", "KENNZEICHEN", "PRIVAT"]
@@ -708,7 +708,7 @@ class TestTab(ttk.Frame):
         self.input.tag_configure("hit", background="#ffd54f", foreground="black")
         self.input.bind("<KeyRelease>", lambda _: self._schedule())
         self.input.bind("<<Paste>>", lambda _: self._schedule())
-        self.input.insert("1.0", "Herrn Erika Mustermann, IBAN DE89 3704 0044 0532 0130 00, "
+        self.input.insert("1.0", "Frau Erika Mustermann, IBAN DE89 3704 0044 0532 0130 00, "
                                  "Erstattung 1.234,56 EUR")
 
         self.summary = ttk.Label(self, text="")
@@ -845,7 +845,7 @@ class RedactTab(ttk.Frame):
     def add_files(self) -> None:
         paths = filedialog.askopenfilenames(
             parent=self, title="Dateien in die Inbox kopieren",
-            filetypes=[("PDFs und Bilder", " ".join(f"*{s} *{s.upper()}" for s in sorted(SUPPORTED_SUFFIXES))),
+            filetypes=[("PDFs, Bilder, Text", " ".join(f"*{s} *{s.upper()}" for s in sorted(SUPPORTED_SUFFIXES))),
                        ("Alle Dateien", "*")])
         self.copy_to_inbox([Path(p) for p in paths])
 
@@ -976,7 +976,8 @@ class RedactTab(ttk.Frame):
         for rel, reason in result.failed:
             self._row("✗", rel, f"{reason} – bleibt in der Inbox", base / INBOX / rel)
         for rel in result.skipped:
-            self._row("–", rel, "Format nicht unterstützt – bleibt in der Inbox", base / INBOX / rel)
+            hint = " (bitte als PDF speichern)" if rel.suffix.lower() in OTHER_DOCUMENT_SUFFIXES else ""
+            self._row("–", rel, f"Format nicht unterstützt{hint} – bleibt in der Inbox", base / INBOX / rel)
         checks = sum(1 for r in result.done if r.warnings)
         parts = [f"{len(result.done)} fertig"]
         if checks:

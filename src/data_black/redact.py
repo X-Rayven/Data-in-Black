@@ -19,20 +19,25 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import pymupdf
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from . import signature
-from .matcher import Match, Matcher, Namer, local_namer, placeholder_for, with_placeholders
+from .matcher import Match, Matcher, Namer, local_namer, merge, placeholder_for, with_placeholders
 
 # iPhone-Fotos: werden unter macOS mit dem eingebauten sips in JPEG umgewandelt.
 HEIC_SUFFIXES = {".heic", ".heif"}
 TIFF_SUFFIXES = {".tif", ".tiff"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"} | TIFF_SUFFIXES | HEIC_SUFFIXES
 PDF_SUFFIXES = {".pdf"}
-SUPPORTED_SUFFIXES = IMAGE_SUFFIXES | PDF_SUFFIXES
+# Reiner Text, z. B. Kontoumsätze als CSV: Treffer werden durch Platzhalter ersetzt.
+TEXT_SUFFIXES = {".txt", ".csv", ".tsv", ".md"}
+SUPPORTED_SUFFIXES = IMAGE_SUFFIXES | PDF_SUFFIXES | TEXT_SUFFIXES
+# Dokumente, die DiB nicht schwärzen kann – werden gemeldet, damit niemand sie für erledigt hält.
+OTHER_DOCUMENT_SUFFIXES = {".doc", ".docx", ".odt", ".rtf", ".pages", ".xls", ".xlsx", ".xlsm", ".ods",
+                           ".numbers", ".ppt", ".pptx", ".odp", ".key", ".eml", ".msg"}
 
 Rect = tuple[float, float, float, float]
 
@@ -51,6 +56,9 @@ class TextLayer:
         self.confidence: float | None = None
         # Mittlere Wort-Höhe in Pixeln des gelesenen Bildes (nur bei OCR) – Maß für die Schriftgröße.
         self.word_height: float | None = None
+        # Voraussichtlich richtig gelesene Zeichen (Länge × Sicherheit je Wort, nur bei OCR) – vergleicht
+        # Durchgänge: Ein Durchgang mit drei sicheren Zeichen ist nicht besser als einer mit 300 fast sicheren.
+        self.score: float = 0.0
 
     def add(self, char: str, rect: Rect, line: int) -> None:
         self.chars.append(char)
@@ -82,7 +90,8 @@ class TextLayer:
                 current_line = self.lines[i]
         out = []
         for x0, y0, x1, y1 in groups:
-            p = self.pad * (y1 - y0)
+            # Rand nach der Zeilenhöhe – bei gedreht gelesenem Text ist das die schmale Seite.
+            p = self.pad * min(x1 - x0, y1 - y0)
             out.append((x0 - p, y0 - p, x1 + p, y1 + p))
         return out
 
@@ -196,6 +205,76 @@ def _reading_order(lines: list) -> list:
     return horizontal + other
 
 
+def text_layers(page: pymupdf.Page) -> list[TextLayer]:
+    """Textebene der Seite – bei Kästchen-Feldern zusätzlich ihre zusammengefasste Lesart."""
+    layers = [pdf_text_layer(page)]
+    if (even := even_spacing_layer(page)) is not None:
+        layers.append(even)
+    return layers
+
+
+# Kästchen-Felder: so viele Zeichen in gleichmäßigem Abstand mindestens.
+MIN_EVEN_RUN = 5
+
+
+def even_spacing_layer(page: pymupdf.Page) -> TextLayer | None:
+    """Zusätzliche Textebene (nur zum Suchen) für Kästchen-Formulare wie Steuerformulare.
+
+    Dort steht jedes Zeichen in einem eigenen Kästchen. Je nach Schriftgröße liest die normale
+    Textebene das mal mit, mal ohne Leerzeichen ("MUS T ERMANN ER I K A") – hier stehen Zeichen
+    in gleichmäßigem Abstand ohne Leerzeichen hintereinander, ein leeres Kästchen trennt Wörter.
+    None, wenn die Seite keine solchen Folgen enthält.
+    """
+    raw = page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_INHIBIT_SPACES)
+    chars = [ch for block in raw["blocks"] if block.get("type") == 0 for line in block["lines"]
+             if abs(line["dir"][1]) < 0.01 for span in line["spans"] for ch in span["chars"]
+             if not ch["c"].isspace()]
+    rows: list[list] = []  # [Mitte der Zeile, Zeichen]
+    for ch in sorted(chars, key=lambda c: (c["bbox"][1] + c["bbox"][3]) / 2):
+        y, h = (ch["bbox"][1] + ch["bbox"][3]) / 2, ch["bbox"][3] - ch["bbox"][1]
+        if rows and abs(y - rows[-1][0]) <= 0.3 * h:
+            rows[-1][1].append(ch)
+        else:
+            rows.append([y, [ch]])
+    layer = TextLayer()
+    for line_id, (_, row) in enumerate(rows):
+        for run in _even_runs(sorted(row, key=lambda c: c["bbox"][0])):
+            if layer.chars:
+                layer.sep("\n")
+            for k, (ch, cell) in enumerate(run):
+                if k and cell - run[k - 1][1] > 1:  # leeres Kästchen dazwischen
+                    layer.sep(" ")
+                layer.add(ch["c"], tuple(ch["bbox"]), line_id)
+    return layer if layer.chars else None
+
+
+def _even_runs(row: list[dict]) -> list[list[tuple[dict, int]]]:
+    """Folgen von Zeichen, deren Mitten gleichmäßig weit auseinander liegen – mit Kästchen-Nummer.
+
+    Nur Folgen mit sichtbaren Lücken zwischen den Zeichen: Ziffern in normaler Schrift sind auch
+    gleich breit, stoßen aber aneinander.
+    """
+    centers = [(c["bbox"][0] + c["bbox"][2]) / 2 for c in row]
+    runs, i = [], 0
+    while i < len(row) - 1:
+        pitch = centers[i + 1] - centers[i]
+        j, cells = i, [0]
+        while pitch > 0 and j + 1 < len(row):
+            steps = (centers[j + 1] - centers[j]) / pitch
+            if not 1 <= round(steps) <= 3 or abs(steps - round(steps)) > 0.12:
+                break
+            cells.append(cells[-1] + round(steps))
+            j += 1
+        run = row[i:j + 1]
+        gaps = [b["bbox"][0] - a["bbox"][2] for a, b in zip(run, run[1:])]
+        if len(run) >= MIN_EVEN_RUN and max(gaps) > 0.1 * (run[0]["bbox"][3] - run[0]["bbox"][1]):
+            runs.append(list(zip(run, cells)))
+            i = j + 1
+        else:
+            i += 1
+    return runs
+
+
 # Aus Dock oder Finder gestartete Mac-Apps erben den PATH der Shell nicht – Homebrew fehlt dann.
 TESSERACT_FALLBACKS = ("/opt/homebrew/bin/tesseract", "/usr/local/bin/tesseract", "/opt/local/bin/tesseract")
 
@@ -234,6 +313,7 @@ def ocr_text_layer(img: Image.Image, to_target: Callable[[Rect], Rect], config: 
             continue
         confidences.append(float(data["conf"][i]))
         heights.append(data["height"][i])
+        layer.score += len(word) * float(data["conf"][i]) / 100
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
         if key not in line_keys:
             line_keys[key] = len(line_keys)
@@ -272,34 +352,73 @@ def ocr_layers(img: Image.Image, to_target: Callable[[Rect], Rect]) -> list[Text
     nicht erkannt wird, kann auch nicht geschwärzt werden. Der erste Durchgang
     liefert die beste Lesereihenfolge und wird für den KI-Text verwendet.
     """
-    sharp = img.filter(ImageFilter.UnsharpMask(radius=2, percent=150))
-    passes = [
-        (img, ""),               # normales Seitenlayout
-        (sharp, "--psm 11"),     # verstreuter Text
-        (sharp, "--psm 6"),      # ein Textblock
-    ]
-    layers = _run_passes(passes, to_target)
-    if layers[0].confidence is not None and layers[0].confidence < MIN_OCR_CONFIDENCE:
-        enhanced = _enhanced_passes(img, layers[0].word_height)
-        better = _run_passes(enhanced, to_target)
-        layers += better
-        # Liest eine aufbereitete Fassung sicherer, liefert sie den KI-Text und die Qualitätswarnung –
-        # nur Durchgänge mit normalem Seitenlayout, die anderen bringen die Lesereihenfolge durcheinander.
-        candidates = [layers[0]] + [l for l, (_, config, _) in zip(better, enhanced) if not config]
-        best = max(candidates, key=lambda l: l.confidence or 0)
-        layers.remove(best)
-        layers.insert(0, best)
+    layers = _run_passes(_standard_passes(img), to_target)
+    if _reads_well(layers[0]):
+        return layers
+    # Quer oder auf dem Kopf eingescannt? Dann gedreht lesen – sonst bliebe alles ungeschwärzt.
+    if turned := _upright(img, layers[0], to_target):
+        img, to_target, first = turned
+        layers = [first] + _run_passes(_standard_passes(img)[1:], to_target) + layers
+        if _reads_well(first):
+            return layers
+    enhanced = _enhanced_passes(img, layers[0].word_height)
+    better = _run_passes(enhanced, to_target)
+    # Liest eine aufbereitete Fassung besser, liefert sie den KI-Text und die Qualitätswarnung –
+    # nur Durchgänge mit normalem Seitenlayout, die anderen bringen die Lesereihenfolge durcheinander.
+    candidates = [layers[0]] + [l for l, (_, config, _) in zip(better, enhanced) if not config]
+    layers += better
+    best = max(candidates, key=lambda l: l.score)
+    layers.remove(best)
+    layers.insert(0, best)
     return layers
 
 
-def _run_passes(passes: list[tuple[Image.Image, str] | tuple[Image.Image, str, float]],
+def _reads_well(layer: TextLayer) -> bool:
+    return layer.confidence is not None and layer.confidence >= MIN_OCR_CONFIDENCE
+
+
+def _standard_passes(img: Image.Image) -> list[tuple[Image.Image, str, Callable[[Rect], Rect] | None]]:
+    sharp = img.filter(ImageFilter.UnsharpMask(radius=2, percent=150))
+    return [
+        (img, "", None),             # normales Seitenlayout
+        (sharp, "--psm 11", None),   # verstreuter Text
+        (sharp, "--psm 6", None),    # ein Textblock
+    ]
+
+
+def _upright(img: Image.Image, first: TextLayer, to_target: Callable[[Rect], Rect]
+             ) -> tuple[Image.Image, Callable[[Rect], Rect], TextLayer] | None:
+    """Liest das Bild um 90°, 180° und 270° gedreht; liefert die deutlich besser lesbare Drehung.
+
+    Rückgabe: gedrehtes Bild, Umrechnung seiner Koordinaten auf das Ziel und der gelesene Text.
+    """
+    turns = _turns(*img.size)
+    tries = _run_passes([(img.transpose(t), "", back) for t, back in turns], to_target)
+    best = max(range(len(turns)), key=lambda i: tries[i].score)
+    if tries[best].score <= max(2 * first.score, first.score + 20):
+        return None
+    turn, back = turns[best]
+    return img.transpose(turn), lambda b: to_target(back(b)), tries[best]
+
+
+def _turns(w: int, h: int) -> list[tuple[Image.Transpose, Callable[[Rect], Rect]]]:
+    """Drehungen eines Bildes (Breite w, Höhe h): (PIL-Drehung, Box im gedrehten Bild → Box im Original).
+
+    PIL dreht ROTATE_90 gegen den Uhrzeigersinn.
+    """
+    return [
+        (Image.Transpose.ROTATE_90, lambda b: (w - b[3], b[0], w - b[1], b[2])),
+        (Image.Transpose.ROTATE_180, lambda b: (w - b[2], h - b[3], w - b[0], h - b[1])),
+        (Image.Transpose.ROTATE_270, lambda b: (b[1], h - b[2], b[3], h - b[0])),
+    ]
+
+
+def _run_passes(passes: list[tuple[Image.Image, str, Callable[[Rect], Rect] | None]],
                 to_target: Callable[[Rect], Rect]) -> list[TextLayer]:
+    """``passes``: (Bild, Tesseract-Optionen, Umrechnung seiner Boxen auf das Ausgangsbild oder None)."""
     def run(job) -> TextLayer:
-        img, config, *scale = job
-        f = scale[0] if scale else 1.0
-        # Boxen aus dem vergrößerten Bild auf das Original zurückrechnen.
-        back = to_target if f == 1.0 else lambda b: to_target(tuple(v / f for v in b))
-        return ocr_text_layer(img, back, config)
+        img, config, back = job
+        return ocr_text_layer(img, to_target if back is None else lambda b: to_target(back(b)), config)
 
     # Tesseract läuft als eigener Prozess – parallel fast dreimal so schnell.
     with ThreadPoolExecutor(max_workers=len(passes)) as pool:
@@ -329,7 +448,8 @@ def _otsu(histogram: list[int]) -> int:
     return best
 
 
-def _enhanced_passes(img: Image.Image, word_height: float | None) -> list[tuple[Image.Image, str, float]]:
+def _enhanced_passes(img: Image.Image, word_height: float | None
+                     ) -> list[tuple[Image.Image, str, Callable[[Rect], Rect] | None]]:
     """Aufbereitete Fassungen für schlechte Scans – nur zum Lesen, geschwärzt wird im Original.
 
     Vergrößern (kleine Schrift), Graustufen mit Kontrastausgleich (blasse Scans, Fotos) und
@@ -352,13 +472,15 @@ def _enhanced_passes(img: Image.Image, word_height: float | None) -> list[tuple[
     binary = ink.point(lambda v: 0 if v > cut else 255)
     # Einzelne Rauschpunkte entfernen (Öffnen) – kostet manchmal feine Striche, daher zusätzlich.
     opened = binary.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    # Boxen aus dem vergrößerten Bild auf das Original zurückrechnen.
+    back = None if scale == 1.0 else lambda b: tuple(v / scale for v in b)
     return [
-        (contrast, "", scale),
-        (binary, "", scale),
-        (binary, "--psm 11", scale),
-        (opened, "", scale),
-        (opened, "--psm 11", scale),
-        (opened, "--psm 6", scale),
+        (contrast, "", back),
+        (binary, "", back),
+        (binary, "--psm 11", back),
+        (opened, "", back),
+        (opened, "--psm 11", back),
+        (opened, "--psm 6", back),
     ]
 
 
@@ -442,7 +564,7 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
     kept: dict[int, list[tuple[str, float, float]]] = {}
     regions: dict[int, list[Rect | None]] = {}
     for page in doc:
-        layers = [pdf_text_layer(page)]
+        layers = text_layers(page)
         regions[page.number] = ocr_regions(page, layers[0], ocr)
         image_texts: list[TextLayer] = []  # Text aus eingebetteten Bildern (für den KI-Text)
         for clip in regions[page.number]:
@@ -454,7 +576,8 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
                 image_texts.append(found_layers[0])
         if regions[page.number]:
             report.ocr_pages.append(page.number + 1)
-        rects, tags = _redaction_rects(layers, matcher, report, page.number + 1, namer, labels)
+        boxes, tags = _redaction_rects(layers, matcher, report, page.number + 1, namer)
+        rects = [r for r, _ in boxes]
         signed = _signatures(layers, matcher, report, page.number + 1, lambda: _render_gray(page))
         if signed:
             # Eigener Durchgang: Gezeichnete Unterschriften sind oft Vektorgrafik – die muss weg,
@@ -463,20 +586,20 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
                 page.add_redact_annot(r, fill=(0, 0, 0))
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
-            if labels:
-                tags += [(r, f"[{signature.CATEGORY}]") for r in signed]
+            boxes += [(r, f"[{signature.CATEGORY}]") for r in signed]
+            tags += [(r, f"[{signature.CATEGORY}]") for r in signed]
         for r in rects:
             page.add_redact_annot(r, fill=(0, 0, 0))
         kept[page.number] = _kept_chars(layers[0], rects + signed)
         report.texts.append("\n".join(l.text for l in [next((l for l in layers if l.text.strip()), layers[0])]
                                        + image_texts))
         if text_out is not None:
-            page_texts.append(_page_text(layers, image_texts, matcher, namer))
+            page_texts.append(_page_text(layers, image_texts, matcher, namer, boxes))
         page.apply_redactions(
             images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
             graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,  # Tabellenlinien erhalten
         )
-        for r, label in tags:  # erst nach dem Schwärzen, damit nichts die Beschriftung überdeckt
+        for r, label in tags if labels else ():  # erst nach dem Schwärzen, damit nichts sie überdeckt
             _write_label(page, r, label)
 
     _redact_toc(doc, matcher, report, namer)
@@ -495,22 +618,25 @@ def process_pdf(path: Path, matcher: Matcher, out: Path | None, text_out: Path |
 
 
 def _redaction_rects(layers: list[TextLayer], matcher: Matcher, report: Report, page: int,
-                     namer: Namer, labels: bool) -> tuple[list[Rect], list[tuple[Rect, str]]]:
-    """Alle zu schwärzenden Rechtecke – und je Treffer eins mit seinem Platzhalter.
+                     namer: Namer) -> tuple[list[tuple[Rect, str]], list[tuple[Rect, str]]]:
+    """Alle zu schwärzenden Rechtecke mit dem Platzhalter ihres Treffers – und die Beschriftungen.
 
     Mehrere OCR-Durchgänge finden dieselbe Stelle leicht versetzt; beschriftet wird sie nur einmal.
     """
-    rects: list[Rect] = []
+    boxes: list[tuple[Rect, str]] = []
     tags: list[tuple[Rect, str]] = []
     for layer in layers:
         matches = matcher.find(layer.text, layer.ocr)
         report.add(page, layer, matches, report.findings)
         for m in matches:
-            boxes = layer.rects_for(m.start, m.end)
-            rects.extend(boxes)
-            if labels and boxes and not any(_overlap(boxes[0], r) > 0.3 for r, _ in tags):
-                tags.append((boxes[0], placeholder_for(m, layer.text, namer)))
-    return rects, tags
+            rects = layer.rects_for(m.start, m.end)
+            if not rects:
+                continue
+            label = placeholder_for(m, layer.text, namer)
+            boxes += [(r, label) for r in rects]
+            if not any(_overlap(rects[0], r) > 0.3 for r, _ in tags):
+                tags.append((rects[0], label))
+    return boxes, tags
 
 
 def _signatures(layers: list[TextLayer], matcher: Matcher, report: Report, page: int,
@@ -561,16 +687,52 @@ def _write_label(page: pymupdf.Page, rect: Rect, label: str) -> None:
 
 
 def _page_text(layers: list[TextLayer], image_texts: list[TextLayer], matcher: Matcher,
-               namer: Namer | None) -> str:
+               namer: Namer, boxes: list[tuple[Rect, str]]) -> str:
     """KI-Text einer Seite: Textebene (oder OCR bei Scans) plus Text aus eingebetteten Bildern."""
-    def placeholdered(layer: TextLayer) -> str:
-        return with_placeholders(layer.text, matcher.find(layer.text, layer.ocr), namer)
-
     main = next((l for l in layers if l.text.strip()), layers[0])
-    parts = [placeholdered(main)]
+    parts = [ki_text(main, matcher, namer, boxes)]
     if main is layers[0]:
-        parts += [f"[Bild]\n{placeholdered(l)}" for l in image_texts if l.text.strip()]
+        parts += [f"[Bild]\n{ki_text(l, matcher, namer, boxes)}" for l in image_texts if l.text.strip()]
     return "\n".join(parts)
+
+
+def ki_text(layer: TextLayer, matcher: Matcher, namer: Namer, boxes: list[tuple[Rect, str]]) -> str:
+    """Text für die KI: Treffer als Platzhalter – und alles, was im Dokument unter einem Balken liegt.
+
+    Bei Scans liefert jeder OCR-Durchgang eigenen Text. Hat ein anderer Durchgang dort einen
+    Namen gefunden, steht in diesem Text oft eine verlesene Fassung ("Enika Musternarm") –
+    sie bekommt den Platzhalter des Balkens, statt halb lesbar an die KI zu gehen.
+    """
+    text = layer.text
+    spans = [(m.start, m.end, placeholder_for(m, text, namer), False) for m in matcher.find(text, layer.ocr)]
+    for start, end, box in _word_spans(layer):
+        if any(s < end and start < e for s, e, *_ in spans):
+            continue
+        best = max(boxes, key=lambda b: _overlap(box, b[0]), default=None)
+        if best is not None and _overlap(box, best[0]) > 0.5:
+            spans.append((start, end, best[1], True))
+    out, pos, prev_covered = [], 0, False
+    for start, end, label, covered in sorted(spans):
+        # Verlesene Wörter unter demselben Balken ("Enika, Musternarm") → ein Platzhalter.
+        if not ((covered or prev_covered) and out and out[-1] == label and not text[pos:start].strip(" ,")):
+            out += [text[pos:start], label]
+        pos, prev_covered = end, covered
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _word_spans(layer: TextLayer) -> Iterator[tuple[int, int, Rect]]:
+    """(Anfang, Ende, Umriss) jedes Wortes – Wörter sind Zeichenfolgen ohne Leerraum."""
+    start = box = None
+    for i, (c, r) in enumerate(zip(layer.chars + [" "], layer.rects + [None])):
+        if r is None or c.isspace():
+            if box is not None:
+                yield start, i, box
+            start = box = None
+        elif box is None:
+            start, box = i, r
+        else:
+            box = (min(box[0], r[0]), min(box[1], r[1]), max(box[2], r[2]), max(box[3], r[3]))
 
 
 def _redact_toc(doc: pymupdf.Document, matcher: Matcher, report: Report, namer: Namer | None) -> None:
@@ -652,7 +814,7 @@ def _verify_pdf(out: Path, matcher: Matcher, report: Report, dpi: int,
     with pymupdf.open(out) as doc:
         _check_toc(doc, matcher, report)
         for page in doc:
-            layers = [pdf_text_layer(page)]
+            layers = text_layers(page)
             for clip in regions[page.number]:
                 layers.extend(_ocr_pdf_page(page, dpi, clip))
             for layer in layers:
@@ -704,18 +866,18 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
     layers = ocr_layers(img, lambda box: box)
     _check_scan_quality(report, 1, layers[0])
     report.texts.append(layers[0].text)
-    rects, tags = _redaction_rects(layers, matcher, report, 1, namer, labels)
+    boxes, tags = _redaction_rects(layers, matcher, report, 1, namer)
     same = lambda box: box  # noqa: E731
     signed = _signatures(layers, matcher, report, 1, lambda: (ImageOps.grayscale(img), same, same))
-    rects += signed
-    if labels:
-        tags += [(r, f"[{signature.CATEGORY}]") for r in signed]
+    boxes += [(r, f"[{signature.CATEGORY}]") for r in signed]
+    tags += [(r, f"[{signature.CATEGORY}]") for r in signed]
+    rects = [r for r, _ in boxes]
 
     if out is not None:
         draw = ImageDraw.Draw(img)
         for r in rects:
             draw.rectangle(r, fill=0)
-        for r, label in tags:
+        for r, label in tags if labels else ():
             _draw_label(draw, r, label, "white" if img.mode == "RGB" else 255)
         # Ohne exif=/pnginfo= schreibt Pillow keine Metadaten (GPS, Kamera, ...).
         save_kwargs = {"quality": 95} if out.suffix.lower() in (".jpg", ".jpeg") else {}
@@ -738,9 +900,7 @@ def process_image(path: Path, matcher: Matcher, out: Path | None, text_out: Path
         report.residual += check.residual
         _fixed_warning(report, fixed)
     if text_out is not None:
-        main = layers[0]
-        text_out.write_text(with_placeholders(main.text, matcher.find(main.text, main.ocr), namer) + "\n",
-                            encoding="utf-8")
+        text_out.write_text(ki_text(layers[0], matcher, namer, boxes) + "\n", encoding="utf-8")
     return report
 
 
@@ -769,7 +929,39 @@ def process(path: Path, matcher: Matcher, out: Path | None, text_out: Path | Non
         return report
     if suffix in IMAGE_SUFFIXES:
         return process_image(path, matcher, out, text_out, namer=namer, labels=labels)
+    if suffix in TEXT_SUFFIXES:
+        return process_text(path, matcher, out, namer=namer)
     raise RuntimeError(f"Nicht unterstütztes Format: {suffix}")
+
+
+# --------------------------------------------------------------------------- Textdateien
+
+def process_text(path: Path, matcher: Matcher, out: Path | None, namer: Namer | None = None) -> Report:
+    """Textdatei (.txt, .csv, .md): Treffer durch Platzhalter ersetzen – das Ergebnis ist zugleich der KI-Text.
+
+    Zeichensatz und Zeilenenden bleiben erhalten (Bank-Exporte sind oft Windows-1252).
+    """
+    report = Report(path, out, out)
+    namer = namer or local_namer()
+    text, encoding = decode_text(path.read_bytes())
+    matches = matcher.find(text)
+    report.findings += [Finding(1, m.category, m.source, " ".join(m.text(text).split())) for m in matches]
+    report.texts.append(text)
+    if out is not None:
+        out.write_bytes(with_placeholders(text, matches, namer).encode(encoding, errors="replace"))
+        written, _ = decode_text(out.read_bytes())
+        report.residual += [Finding(1, m.category, m.source, m.value(written)) for m in matcher.find(written)]
+    return report
+
+
+def decode_text(raw: bytes) -> tuple[str, str]:
+    """(Text, Zeichensatz) – mit BOM bleibt die BOM beim Zurückschreiben erhalten, ohne kommt keine dazu."""
+    for encoding in ("utf-8-sig",) if raw.startswith(b"\xef\xbb\xbf") else ("utf-8", "cp1252"):
+        try:
+            return raw.decode(encoding), encoding
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1"), "latin-1"
 
 
 def _draw_label(draw: ImageDraw.ImageDraw, rect: Rect, label: str, color) -> None:
@@ -817,9 +1009,10 @@ def safe_filename(name: str, matcher: Matcher, namer: Namer | None = None) -> st
 
     Der Dateiname geht mit an die KI – er darf nicht verraten, was im Dokument geschwärzt ist.
     """
-    # Trenner als Leerzeichen lesen (gleiche Länge → gleiche Positionen im Original).
+    # Trenner als Leerzeichen lesen (gleiche Länge → gleiche Positionen im Original) – und zusätzlich
+    # unverändert, denn Datumsangaben brauchen ihre Punkte und Bindestriche ("Scan_14.03.1985").
     search = re.sub(r"[_\-.+]", " ", name)
-    matches = matcher.find(search)
+    matches = merge(matcher.find(search) + matcher.find(name))
     return with_placeholders(name, matches, namer) if matches else name
 
 

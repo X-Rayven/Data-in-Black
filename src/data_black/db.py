@@ -83,8 +83,8 @@ class Placeholder:
 
 
 def guess_kind(value: str) -> str:
-    """Zahlenfolgen (IBAN, Kundennummer, ...) bekommen tolerante Trennzeichen-Suche."""
-    stripped = re.sub(r"[\s\-./:]", "", value)
+    """Zahlenfolgen (IBAN, Kundennummer, Telefon, ...) bekommen tolerante Trennzeichen-Suche."""
+    stripped = re.sub(r"[\s\-./:()]", "", value).removeprefix("+")
     if stripped.isalnum() and sum(c.isdigit() for c in stripped) >= max(1, len(stripped) / 2):
         return "number"
     return "text"

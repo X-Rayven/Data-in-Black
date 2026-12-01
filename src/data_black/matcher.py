@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
-from typing import Callable, Iterable
+from dataclasses import dataclass, replace
+from typing import Callable, Iterable, Iterator
 
 import regex
 
@@ -83,12 +83,21 @@ _STREET_PATTERN = r"(?:stra(?:ß|ss)e|str\.?)"
 _MARKS = r"\p{M}*"
 
 
+# Bindestrich im Doppelnamen ("Becker-Wolff") – am Zeilenende darf danach ein Umbruch folgen.
+_HYPHENS = "-\u2010\u2011\u2013"
+_HYPHEN = r"[\-\u2010\u2011\u2013]\s*"
+
+
 def _chars_pattern(token: str, ocr: bool) -> str:
     parts, i = [], 0
     low = token.lower()
     while i < len(token):
         pair = low[i:i + 2]
         char = low[i]
+        if char in _HYPHENS:
+            parts.append(_HYPHEN)
+            i += 1
+            continue
         if pair in _UMLAUT_PAIRS:
             options = list(_UMLAUTS[_UMLAUT_PAIRS[pair]])  # "ue" → ü, ue, u
             i += 2
@@ -148,6 +157,21 @@ def nfc(value: str) -> str:
     return unicodedata.normalize("NFC", value)
 
 
+# Deutsche Telefonnummer in beliebiger Schreibweise: "+49 171 …", "0049 171 …", "+49 (0)171 …", "0171 …".
+_PHONE = re.compile(r"^(?:\+49|0049|0(?!0))0?([1-9]\d{5,13})$")  # auf Ziffern ohne Klammern
+_PHONE_PREFIX = r"(?:(?:\+|00)\s?49[\s\-./:]{0,2}(?:\(0\))?|\(?0)"
+_PHONE_SEP = r"[\s\-./:()]{0,3}"  # auch "(0171) 1234567"
+# Genitiv hinter Namen: "Mustermanns Antrag", "Erikas Konto", "Hans' Wohnung".
+_GENITIVE = r"(?:s|['’´`]s?)?"
+
+
+def _number_body(chars: str, sep: str = _NUMBER_SEP) -> str:
+    return sep.join(
+        f"[{regex.escape(_DIGIT_LOOKALIKES[c])}]" if c in _DIGIT_LOOKALIKES else regex.escape(c)
+        for c in chars
+    )
+
+
 def compile_term(term: Term, ocr: bool = False) -> regex.Pattern:
     flags = regex.IGNORECASE | regex.ENHANCEMATCH
     if term.kind == "regex":
@@ -156,18 +180,23 @@ def compile_term(term: Term, ocr: bool = False) -> regex.Pattern:
     if term.kind == "number" and (date := _date_pattern(value)):
         body = f"(?:{date}){{e<=1}}" if ocr else date
         return regex.compile(rf"(?<![0-9A-Za-z]){body}(?![0-9])", flags)
-    if term.kind == "number":
-        chars = _SEPARATORS.sub("", value)
-        body = _NUMBER_SEP.join(
-            f"[{regex.escape(_DIGIT_LOOKALIKES[c])}]" if c in _DIGIT_LOOKALIKES else regex.escape(c)
-            for c in chars
-        )
+    chars = _SEPARATORS.sub("", value)
+    phone = _PHONE.match(chars.replace("(", "").replace(")", ""))
+    # Früher als Text gespeicherte Telefonnummern ("+49 171 …") ebenfalls als Zahlenfolge suchen.
+    if term.kind == "number" or phone:
         digits = sum(c.isdigit() for c in chars)
+        if phone:
+            # Wer "+49 171 …" einträgt, meint auch "0171 …" – und umgekehrt.
+            body = _PHONE_PREFIX + _PHONE_SEP + _number_body(phone.group(1), _PHONE_SEP)
+        else:
+            body = _number_body(chars)
         if ocr and digits >= 8:
             body = f"(?:{body}){{e<={1 if digits < 16 else 2}}}"
         return regex.compile(rf"(?<![0-9A-Za-z]){body}(?![0-9A-Za-z])", flags)
     # Text: Wortgrenzen, beliebiger Leerraum (auch Zeilenumbruch) zwischen den Wörtern.
     body = r"\s+".join(_token_pattern(tok, ocr) for tok in value.split())
+    if value[-1].isalpha():
+        body += _GENITIVE
     return regex.compile(rf"(?<!\w){body}(?!\w)", flags)
 
 
@@ -224,6 +253,15 @@ class Matcher:
         return self._compiled[ocr]
 
     def find(self, text: str, ocr: bool = False) -> list[Match]:
+        found = self._find(text, ocr)
+        # Kästchen-Formulare, gesperrte Schrift, Silbentrennung: zusätzlich in abgewandelten
+        # Fassungen suchen – Begriffe und Muster – und die Treffer aufs Original zurückrechnen.
+        for view, origin in _views(text):
+            found += [replace(m, start=origin[m.start], end=origin[m.end - 1] + 1)
+                      for m in self._find(view, ocr)]
+        return merge(found)
+
+    def _find(self, text: str, ocr: bool) -> list[Match]:
         found: list[Match] = []
         for term, rx in self._rules(ocr):
             for m in rx.finditer(text, overlapped=False):
@@ -238,7 +276,7 @@ class Matcher:
             for start, end in pattern.finditer(text, ocr=ocr):
                 found.append(Match(start, end, pattern.category, f"muster:{pattern.name}",
                                    _normalize(text[start:end])))
-        return merge(self._drop_exceptions(text, found))
+        return self._drop_exceptions(text, found)
 
     def _drop_exceptions(self, text: str, matches: list[Match]) -> list[Match]:
         """Treffer, die vollständig in einer Ausnahme liegen, nicht schwärzen."""
@@ -246,6 +284,54 @@ class Matcher:
             return matches
         spans = [(m.start(), m.end()) for rx in self.exceptions for m in rx.finditer(text)]
         return [m for m in matches if not any(s <= m.start and m.end <= e for s, e in spans)]
+
+
+# Mindestens vier einzelne Zeichen mit je genau einem Leerzeichen dazwischen.
+_SPACED_RUN = regex.compile(r"(?<!\S)\S(?: \S){3,}(?!\S)")
+# Silbentrennung am Zeilenende ("Muster-⏎mann": danach klein weiter) und weiche Trennzeichen
+# (U+00AD), die manche PDFs mitten im Wort enthalten.
+_SYLLABLE_BREAK = regex.compile(r"(?<=\p{L})(?:[\-\u00ad\u2010][ \t]*\n\s*(?=\p{Ll})|\u00ad)")
+# So viel Umgebung einer Trennstelle wird mitdurchsucht (mehrteilige Begriffe davor und danach).
+_BREAK_CONTEXT = 60
+
+
+def _views(text: str) -> Iterator[tuple[str, list[int]]]:
+    """Abgewandelte Fassungen des Textes – jeweils mit der Position jedes Zeichens im Original.
+
+    - Kästchen-Formulare und gesperrte Schrift ("M U S T E R M A N N"): ohne die Leerzeichen.
+    - Silbentrennung ("Muster-⏎mann"): nur die Umgebung der Trennstellen, ohne die Trennung.
+    """
+    gaps = {m.start() + i for m in _SPACED_RUN.finditer(text) for i in range(1, m.end() - m.start(), 2)}
+    if gaps:
+        origin = [i for i in range(len(text)) if i not in gaps]
+        yield "".join(text[i] for i in origin), origin
+    breaks = [range(*m.span()) for m in _SYLLABLE_BREAK.finditer(text)]
+    regions: list[list[int]] = []
+    for b in breaks:
+        start, end = _word_start(text, b.start - _BREAK_CONTEXT), _word_end(text, b.stop + _BREAK_CONTEXT)
+        if regions and start <= regions[-1][1]:
+            regions[-1][1] = end
+        else:
+            regions.append([start, end])
+    dropped = {i for b in breaks for i in b}
+    for start, end in regions:
+        origin = [i for i in range(start, end) if i not in dropped]
+        yield "".join(text[i] for i in origin), origin
+
+
+def _word_start(text: str, pos: int) -> int:
+    """Ausschnitte zerschneiden keine Wörter: bis zum Leerraum davor zurückgehen."""
+    pos = max(pos, 0)
+    while pos > 0 and not text[pos - 1].isspace():
+        pos -= 1
+    return pos
+
+
+def _word_end(text: str, pos: int) -> int:
+    pos = min(pos, len(text))
+    while pos < len(text) and not text[pos].isspace():
+        pos += 1
+    return pos
 
 
 def _exception_pattern(value: str) -> str:
@@ -266,28 +352,35 @@ def _normalize(value: str) -> str:
 
 
 def merge(matches: list[Match]) -> list[Match]:
-    """Überlappende Treffer zusammenfassen; die Kategorie des längsten Treffers gewinnt.
-
-    Ein Datenbank-Begriff gewinnt immer vor einem Muster, auch wenn das Muster mehr Text
-    erfasst ("Herr Max Mustermann" um den Begriff "Mustermann") – so behält der Begriff
-    seinen nummerierten Platzhalter und bleibt rückübersetzbar.
-    """
-    def rank(m: Match) -> tuple[bool, int]:
-        return m.source.startswith("begriff:"), m.end - m.start
-
-    merged: list[tuple[Match, tuple[int, bool]]] = []  # (Treffer, Rang des bestimmenden Treffers)
+    """Überlappende Treffer zusammenfassen; Kategorie und Platzhalter bestimmt ein Treffer (siehe _leads)."""
+    merged: list[tuple[Match, Match]] = []  # (zusammengefasster Treffer, bestimmender Treffer)
     for m in sorted(matches, key=lambda m: (m.start, -(m.end - m.start))):
         if merged and m.start < merged[-1][0].end:
-            prev, prev_rank = merged[-1]
-            lead = m if rank(m) > prev_rank else prev
-            merged[-1] = (
-                Match(prev.start, max(prev.end, m.end), lead.category, lead.source, lead.key,
-                      lead.canonical),
-                max(prev_rank, rank(m)),
-            )
+            prev, lead = merged[-1]
+            lead = m if _leads(m, lead) else lead
+            merged[-1] = (Match(prev.start, max(prev.end, m.end), lead.category, lead.source, lead.key,
+                                lead.canonical), lead)
         else:
-            merged.append((m, rank(m)))
+            merged.append((m, m))
     return [m for m, _ in merged]
+
+
+def _leads(a: Match, b: Match) -> bool:
+    """Bestimmt ``a`` statt ``b`` den zusammengefassten Treffer?
+
+    Ein Datenbank-Begriff gewinnt vor einem Muster, auch wenn das Muster mehr Text erfasst
+    ("Herr Max Mustermann" um den Begriff "Mustermann") – so behält der Begriff seinen
+    nummerierten Platzhalter und bleibt rückübersetzbar. Ausnahme: Der Begriff ist nur ein kleiner
+    Teil eines Musters anderer Art – "info@mustermann-gmbh.example" bleibt [EMAIL], nicht [NAME_1].
+    Sonst gewinnt der längere Treffer.
+    """
+    a_term, b_term = a.source.startswith("begriff:"), b.source.startswith("begriff:")
+    if a_term != b_term:
+        term, pattern = (a, b) if a_term else (b, a)
+        term_wins = (term.category == pattern.category
+                     or 2 * (term.end - term.start) >= pattern.end - pattern.start)
+        return term_wins == a_term
+    return a.end - a.start > b.end - b.start
 
 
 # Liefert für (Kategorie, Schlüssel, Wert) einen Platzhalter, z. B. TermDB.placeholder.

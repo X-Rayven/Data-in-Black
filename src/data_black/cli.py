@@ -20,7 +20,7 @@ from .inbox import INBOX, OUTPUT, ORIGINALS, InboxResult, run_inbox, snapshot, w
 from .inplace import ORIGINALS_DIR, redact_folder, restore_folder
 from .matcher import build_matcher, name_suggestions
 from .patterns import PATTERNS, iban_problem
-from .redact import SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
+from .redact import OTHER_DOCUMENT_SUFFIXES, SUPPORTED_SUFFIXES, Report, output_suffix, process, safe_filename
 
 SUFFIX = "_geschwaerzt"
 FOUND = 3
@@ -501,6 +501,11 @@ def cmd_folder(args) -> int:
         print(f"✗ {rel}: {reason} – Original liegt nur in {ORIGINALS_DIR}/, NICHT öffnen")
     print(f"\n{len(result.done)} geschwärzt, {len(result.failed)} fehlgeschlagen, "
           f"{len(result.already)} waren schon geschwärzt. Originale: {ORIGINALS_DIR}/")
+    if result.unchecked:
+        # Nur Endungen und Anzahl – Dateinamen könnten private Daten enthalten.
+        kinds = ", ".join(f"{n}× {suffix}" for suffix, n in sorted(result.unchecked.items()))
+        print(f"⚠ Nicht geschwärzt (anderes Format): {kinds} – können private Daten enthalten, NICHT öffnen. "
+              "Als PDF speichern und erneut schwärzen; CSV/TXT/MD gehen über die Inbox von DiB.")
     return 2 if result.failed else 0
 
 
@@ -516,7 +521,7 @@ def _inbox_once(args, db: TermDB, matcher, base: Path, ignore: frozenset[Path] =
     for rel, reason in result.failed:
         print(f"✗ {rel}: {reason} – bleibt in {INBOX}/", file=sys.stderr)
     for rel in result.skipped:
-        print(f"– {rel}: Format nicht unterstützt – bleibt in {INBOX}/")
+        print(f"– {rel}: Format nicht unterstützt{_pdf_hint(rel)} – bleibt in {INBOX}/")
     if not (result.done or result.failed or result.skipped):
         if not args.beobachten:
             print(f"{INBOX}/ ist leer. Dateien hineinlegen: {base / INBOX}")
@@ -534,6 +539,10 @@ def _discard(*paths: Path | None) -> None:
     for p in paths:
         if p is not None:
             p.unlink(missing_ok=True)
+
+
+def _pdf_hint(path: Path) -> str:
+    return " (bitte als PDF speichern)" if path.suffix.lower() in OTHER_DOCUMENT_SUFFIXES else ""
 
 
 def _print_report(report: Report) -> None:

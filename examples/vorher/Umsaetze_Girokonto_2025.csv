@@ -1,0 +1,5 @@
+Auftragskonto;Buchungstag;Beguenstigter/Zahlungspflichtiger;IBAN;Verwendungszweck;Betrag;Waehrung
+DE89 3704 0044 0532 0130 00;30.12.2025;Mustermann & Söhne GmbH;DE05 5432 1000 0007 7001 12;Lohn/Gehalt 12/2025;3.215,40;EUR
+DE89 3704 0044 0532 0130 00;02.01.2026;Stadtwerke Musterstadt;DE02 1203 0000 0000 2020 51;Abschlag Strom Kd.-Nr. 98765;-89,00;EUR
+DE89 3704 0044 0532 0130 00;05.01.2026;Max Mustermann;DE29 1001 0010 0004 4332 21;Miete Garage Januar;-60,00;EUR
+DE89 3704 0044 0532 0130 00;09.01.2026;Fachbuchhandlung Beispiel;DE53 2005 0550 0001 2345 67;Steuerrecht Fachbuch;-49,90;EUR

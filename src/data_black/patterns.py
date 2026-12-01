@@ -211,10 +211,11 @@ PATTERNS: list[Pattern] = [
         _accept_if(lambda s: 7 <= len(_digits(s)) <= 15),
     ),
     Pattern(
-        "strasse", "ADRESSE", "Straße mit Hausnummer (…straße, …str., …weg, …allee, …platz, … 12a)",
+        "strasse", "ADRESSE", "Straße mit Hausnummer (…straße, …str., …weg, …allee, …platz, … 12a, … 5-7)",
         re.compile(r"(?<!\w)[A-ZÄÖÜ][a-zäöüß]*(?:-[A-ZÄÖÜ]?[a-zäöüß]+)*"
                    r"-?(?i:straße|strasse|str\.|weg|allee|platz|ring|gasse|damm|ufer|chaussee|steig|stieg|pfad)"
-                   r"[ ]+\d{1,4}[ ]?[a-zA-Z]?(?!\w)"),
+                   # "Musterstr.5", Hausnummern "12a", "12 a", "5-7", "5/7"
+                   r"(?:(?<=\.)[ ]*|[ ]+)\d{1,4}(?:[ ]?[a-zA-Z])?(?:[ ]?[-–/][ ]?\d{1,4}(?:[ ]?[a-zA-Z])?)?(?!\w)"),
     ),
     Pattern(
         "kreditkarte", "KREDITKARTE", "Kreditkartennummern (Luhn-Prüfung)",
